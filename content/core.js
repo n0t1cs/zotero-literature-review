@@ -36,6 +36,13 @@
   const SOURCE_MODES = ["subcollection", "single", "libraryCatalog"];
   /** Protocol lists: ID prefix -> key in config.protocol. */
   const PROTOCOL_LISTS = { RQ: "rqs", IC: "include", EC: "exclude" };
+  /** PICO: the question's starting points, written before the search. Optional, part of the registered protocol. */
+  const PICO_FIELDS = [
+    { key: "p", letter: "P", label: "Population / problem", ph: "Who or what is studied, e.g. mobile robots working in low light" },
+    { key: "i", letter: "I", label: "Intervention / exposure", ph: "e.g. depth sensing with single-photon (SPAD) sensors" },
+    { key: "c", letter: "C", label: "Comparison", ph: "e.g. conventional time-of-flight cameras and lidar" },
+    { key: "o", letter: "O", label: "Outcomes", ph: "e.g. depth error, frame rate, power use" },
+  ];
   const REASON_ID = /^(?:IC|EC)\d+$/;
   const RQ_ID = /^RQ\d+$/;
   /** Multi-valued fields: an item can carry several rq= and label= tags. */
@@ -439,6 +446,7 @@
   function emptyProtocol() {
     return {
       objective: "", registry: "",
+      pico: { p: "", i: "", c: "", o: "" },
       rqs: [], include: [], exclude: [],
       registeredAt: null, amendments: [],
       seq: { RQ: 0, IC: 0, EC: 0 },
@@ -450,6 +458,7 @@
     if (!p || typeof p !== "object") return out;
     out.objective = typeof p.objective === "string" ? p.objective : "";
     out.registry = cleanValue(p.registry);
+    for (const f of PICO_FIELDS) out.pico[f.key] = p.pico && typeof p.pico[f.key] === "string" ? p.pico[f.key] : "";
     for (const [prefix, key] of Object.entries(PROTOCOL_LISTS)) {
       const re = new RegExp(`^${prefix}\\d+$`);
       const seen = new Set();
@@ -533,6 +542,11 @@
     const out = [];
     if ((before.objective || "").trim() !== (after.objective || "").trim()) out.push("Objective changed");
     if ((before.registry || "") !== (after.registry || "")) out.push("Registration ID changed");
+    for (const f of PICO_FIELDS) {
+      const a = ((before.pico || {})[f.key] || "").trim();
+      const b = ((after.pico || {})[f.key] || "").trim();
+      if (a !== b) out.push(`PICO ${f.letter} ${a ? (b ? "changed" : "removed") : "added"}`);
+    }
     for (const key of Object.values(PROTOCOL_LISTS)) {
       const a = new Map(before[key].map((x) => [x.id, x.text]));
       const b = new Map(after[key].map((x) => [x.id, x.text]));
@@ -607,25 +621,39 @@
     return t.length > MAX_TAG_LEN ? t.slice(0, MAX_TAG_LEN) : t;
   }
 
-  /** Short status for the item-tree column; covers every review the item takes part in. */
-  function columnStatus(tagNames) {
-    const byCode = new Map();
+  /** Review codes an item carries tags for, in tag order. */
+  function reviewCodes(tagNames) {
+    const out = [];
     for (const t of tagNames) {
       const m = /^prisma:([a-z0-9][a-z0-9-]{0,23}):/.exec(t);
-      if (m && !byCode.has(m[1])) byCode.set(m[1], null);
+      if (m && !out.includes(m[1])) out.push(m[1]);
     }
-    const parts = [];
-    for (const code of byCode.keys()) {
-      const d = parseDecision(tagNames, code);
-      let s = "";
-      if (d.dup) s = "duplicate";
-      else if (d.auto) s = "removed (automation)";
-      else if (d.removed) s = "removed (other)";
-      else if (d.ft) s = `FT ${d.ft}`;
-      else if (d.ta) s = `TA ${d.ta}`;
-      if (s) parts.push(byCode.size > 1 ? `${code}: ${s}` : s);
-    }
-    return parts.join("; ");
+    return out;
+  }
+
+  /**
+   * The item tree's PRISMA cell for one review: the latest decision, its colour (kind) and the criteria
+   * cited. code: the review covering the collection in view, whose records are all shown (undecided
+   * ones too); without it, the item's first review, or null when the item has no PRISMA tag.
+   * kind: include | exclude | maybe | nr (not retrieved) | removed | "" (undecided, no colour).
+   */
+  function columnCell(tagNames, code) {
+    const codes = reviewCodes(tagNames);
+    const c = code || codes[0];
+    if (!c) return null;
+    const d = parseDecision(tagNames, c);
+    const cell = (rank, kind, label, stage, reasons) => ({ code: c, others: codes.filter((x) => x !== c).length, rank, kind, label, stage, reasons: reasons || [] });
+    if (d.dup) return cell(8, "removed", "Duplicate", null);
+    if (d.auto) return cell(8, "removed", "Removed", null);
+    if (d.removed) return cell(8, "removed", "Removed", null);
+    if (d.ft === "include") return cell(1, "include", "Included", "Full text", d.ftReasons);
+    if (d.ft === "exclude") return cell(6, "exclude", "Excluded FT", "Full text", d.ftReasons);
+    if (d.ft === "maybe") return cell(3, "maybe", "Maybe FT", "Full text");
+    if (d.ft === "not-retrieved") return cell(5, "nr", "Not retrieved", "Full text");
+    if (d.ta === "include") return cell(2, "include", "Include TA", "Title/abstract", d.taReasons);
+    if (d.ta === "exclude") return cell(7, "exclude", "Excluded TA", "Title/abstract", d.taReasons);
+    if (d.ta === "maybe") return cell(4, "maybe", "Maybe TA", "Title/abstract");
+    return cell(9, "", "Undecided", null);
   }
 
   // ---------------------------------------------------------------- normalisation
@@ -817,6 +845,103 @@
       if (!hasData || added.length === 1) {
         delete sources[UNASSIGNED];
         changed = true;
+      }
+    }
+    return syncSearchDocs(config) || changed;
+  }
+
+  // ---------------------------------------------------------------- search log (imports)
+
+  const SEARCH_ID = /^S\d+$/;
+  const isDate = (v) => /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(v);
+
+  /**
+   * The search log: one entry per search run in a database, with the files imported from it.
+   * { id: "S1", source, date, query, hits (records the database reported), hitsAuto (hits were taken
+   *   from the imported files, so another file of the same search adds to them), files: [{ name, imported, at }] }
+   */
+  function normalizeSearches(list) {
+    const out = [];
+    for (const x of Array.isArray(list) ? list : []) {
+      if (!x || !SEARCH_ID.test(x.id) || out.some((y) => y.id === x.id)) continue;
+      const source = cleanValue(x.source);
+      if (!source) continue;
+      const hits = Number.isInteger(x.hits) && x.hits >= 0 ? x.hits : null;
+      out.push({
+        id: x.id, source,
+        date: typeof x.date === "string" && isDate(x.date.trim()) ? x.date.trim() : "",
+        query: typeof x.query === "string" ? x.query.trim() : "",
+        hits, hitsAuto: !!x.hitsAuto && hits != null,
+        files: (Array.isArray(x.files) ? x.files : []).filter((f) => f && typeof f.name === "string")
+          .map((f) => ({ name: f.name, imported: Number.isInteger(f.imported) && f.imported >= 0 ? f.imported : 0, at: typeof f.at === "string" ? f.at : "" })),
+      });
+    }
+    return out;
+  }
+
+  /** A new search in the log, with the next unused ID. hits null: taken from the imported files. */
+  function addSearch(config, { source, date, query, hits }) {
+    const list = config.searches || (config.searches = []);
+    const name = cleanValue(source);
+    // The first logged search of a source whose search was typed in Sources (records already in Zotero):
+    // that search becomes an entry of its own first, so the log, which then speaks for the source, keeps it.
+    const typed = (config.sources || {})[name];
+    if (typed && !list.some((x) => x.source === name) && (typed.query || typed.date || typed.reported != null)) {
+      config.searchSeq = Math.max(config.searchSeq || 0, ...list.map((x) => Number(x.id.slice(1)))) + 1;
+      list.push({
+        id: `S${config.searchSeq}`, source: name, date: isDate(String(typed.date || "")) ? typed.date : "", query: String(typed.query || "").trim(),
+        hits: Number.isInteger(typed.reported) && typed.reported >= 0 ? typed.reported : null, hitsAuto: false, files: [],
+      });
+    }
+    config.searchSeq = Math.max(config.searchSeq || 0, ...list.map((x) => Number(x.id.slice(1)))) + 1;
+    const auto = !(Number.isInteger(hits) && hits >= 0);
+    const x = { id: `S${config.searchSeq}`, source: cleanValue(source), date: isDate(String(date || "").trim()) ? String(date).trim() : "", query: String(query || "").trim(), hits: auto ? 0 : hits, hitsAuto: auto, files: [] };
+    list.push(x);
+    return x;
+  }
+
+  /** Record a file imported into a search; files of one search add up when the hit count came from them. */
+  function addSearchFile(search, name, imported, at) {
+    search.files.push({ name: String(name), imported, at: at || new Date().toISOString() });
+    if (search.hitsAuto) search.hits = (search.hits || 0) + imported;
+  }
+
+  function sourceSearches(config, name) {
+    return (config.searches || []).filter((x) => x.source === name);
+  }
+
+  /**
+   * What PRISMA asks per source (items 6-7): records the search reported, the date it was run and the
+   * search string. Taken from the search log when the source has searches there, else typed in Sources.
+   */
+  function sourceDoc(config, name) {
+    const ss = sourceSearches(config, name);
+    const s = (config.sources || {})[name] || {};
+    if (!ss.length) return { reported: Number.isFinite(s.reported) ? s.reported : null, date: s.date || "", query: s.query || "", searches: 0 };
+    return {
+      reported: ss.every((x) => x.hits != null) ? ss.reduce((n, x) => n + x.hits, 0) : null,
+      date: ss.map((x) => x.date).filter(Boolean).sort().pop() || "",
+      query: ss.length === 1 ? ss[0].query : ss.map((x) => `${x.id}: ${x.query}`).join("\n\n"),
+      searches: ss.length,
+    };
+  }
+
+  /**
+   * Copy the search log into the per-source fields (hits, date, search string), which the diagram and
+   * older versions read. A source searched with no record imported (0 hits) still gets a row.
+   * Returns true if anything changed.
+   */
+  function syncSearchDocs(config) {
+    const sources = config.sources || (config.sources = {});
+    let changed = false;
+    for (const name of new Set((config.searches || []).map((x) => x.source))) {
+      const doc = sourceDoc(config, name);
+      const cur = sources[name] || (sources[name] = { type: guessSourceType(name), reported: null, date: "", query: "" });
+      for (const k of ["reported", "date", "query"]) {
+        if (cur[k] !== doc[k]) {
+          cur[k] = doc[k];
+          changed = true;
+        }
       }
     }
     return changed;
@@ -1304,7 +1429,7 @@
     const now = new Date().toISOString();
     return {
       schema: SCHEMA,
-      name: name || "PRISMA review",
+      name: name || "Literature review",
       code: code || slugCode(name),
       collectionKey: collectionKey || null,
       includeSubcollections: true,
@@ -1317,6 +1442,8 @@
       merged: {},
       notDuplicates: [],
       extraction: emptyExtraction(),
+      searches: [],
+      searchSeq: 0,
       created: now,
       modified: now,
     };
@@ -1362,6 +1489,9 @@
       ? c.notDuplicates.filter((x) => Array.isArray(x) && x.length > 1).map((x) => x.map(String))
       : [];
     out.extraction = normalizeExtraction(c.extraction);
+    out.searches = normalizeSearches(c.searches);
+    out.searchSeq = Math.max(Number.isInteger(c.searchSeq) ? c.searchSeq : 0, 0, ...out.searches.map((x) => Number(x.id.slice(1))));
+    syncSearchDocs(out);
     return out;
   }
 
@@ -1389,14 +1519,20 @@
 
   function renderReviewNote(config, flow) {
     const parts = [];
-    parts.push(`<h1>PRISMA review: ${escapeHTML(config.name)}</h1>`);
-    parts.push(`<p>Review code <b>${escapeHTML(config.code)}</b>. Decisions are stored as tags <code>prisma:${escapeHTML(config.code)}:…</code>. Managed by the PRISMA Review Pipeline plugin.</p>`);
+    parts.push(`<h1>Literature review: ${escapeHTML(config.name)}</h1>`);
+    parts.push(`<p>Review code <b>${escapeHTML(config.code)}</b>. Decisions are stored as tags <code>prisma:${escapeHTML(config.code)}:…</code>. Managed by the Literature Review plugin for Zotero (zotero-literature-review), following PRISMA 2020.</p>`);
     const p = config.protocol;
     if (p) {
       parts.push(`<h2>Protocol</h2><p>${p.registeredAt
         ? `Registered ${escapeHTML(p.registeredAt.slice(0, 10))}${p.registry ? ` (${escapeHTML(p.registry)})` : ""}.`
         : "<b>Draft — not registered.</b>"}</p>`);
       if (p.objective.trim()) parts.push(`<p><b>Objective.</b> ${escapeHTML(p.objective.trim())}</p>`);
+      const pico = PICO_FIELDS.filter((f) => (p.pico[f.key] || "").trim());
+      if (pico.length) {
+        parts.push("<h3>PICO</h3><ul>");
+        for (const f of pico) parts.push(`<li><b>${f.letter}</b> (${escapeHTML(f.label)}) ${escapeHTML(p.pico[f.key].trim())}</li>`);
+        parts.push("</ul>");
+      }
       const list = (title, xs) => {
         if (!xs.length) return;
         parts.push(`<h3>${title}</h3><ul>`);
@@ -1407,6 +1543,13 @@
       list("Inclusion criteria", p.include);
       list("Exclusion criteria", p.exclude);
       if ((config.labels || []).length) parts.push(`<h3>Labels</h3><p>${config.labels.map(escapeHTML).join(" · ")}</p>`);
+      if ((config.searches || []).length) {
+        parts.push("<h3>Searches</h3><ul>");
+        for (const x of config.searches) {
+          parts.push(`<li><b>${escapeHTML(x.id)}</b> ${escapeHTML(x.source)}, ${escapeHTML(x.date || "date not recorded")}: ${x.hits == null ? "hits not recorded" : `${x.hits} records`}${x.query ? ` — <code>${escapeHTML(x.query)}</code>` : ""}</li>`);
+        }
+        parts.push("</ul>");
+      }
       if (p.amendments.length) {
         parts.push("<h3>Amendments</h3><ul>");
         for (const a of p.amendments) {
@@ -1464,6 +1607,8 @@
     const L = [`# ${config.name}: review protocol`, ""];
     L.push(p.registeredAt ? `Registered: ${p.registeredAt.slice(0, 10)}${p.registry ? ` (${p.registry})` : ""}` : "Status: draft (not registered)", "");
     if (p.objective.trim()) L.push("## Objective", "", p.objective.trim(), "");
+    const pico = PICO_FIELDS.filter((f) => (p.pico[f.key] || "").trim());
+    if (pico.length) L.push("## PICO", "", ...pico.map((f) => `- **${f.letter}** (${f.label}): ${p.pico[f.key].trim()}`), "");
     const list = (title, xs) => { if (xs.length) L.push(`## ${title}`, "", ...xs.map((x) => `- **${x.id}** ${x.text}`), ""); };
     list("Research questions", p.rqs);
     list("Inclusion criteria", p.include);
@@ -1473,6 +1618,16 @@
     if (fields.length) {
       L.push("## Data extraction form (not part of the registered protocol)", "", ...fields.map((f) =>
         `- **${f.id}** ${f.name || "(unnamed)"}: ${EXTRACTION_TYPES[f.type].label.toLowerCase()}${f.options.length ? ` (${f.options.join(" / ")})` : ""}${f.help ? `. ${f.help}` : ""}`), "");
+    }
+    const searches = config.searches || [];
+    if (searches.length) {
+      L.push("## Searches (as run)", "");
+      for (const x of searches) {
+        const files = x.files.map((f) => `${f.name} (${f.imported})`).join(", ");
+        L.push(`### ${x.id} · ${x.source}`, "", `- Searched on: ${x.date || "not recorded"}`,
+          `- Records reported by the database: ${x.hits == null ? "not recorded" : x.hits}`,
+          `- Files imported: ${files || "none"}`, "", "```", x.query || "(no search string recorded)", "```", "");
+      }
     }
     if (p.amendments.length) {
       L.push("## Amendments", "", ...p.amendments.map((a) => `- ${a.at.slice(0, 10)}: ${a.note}${a.changes.length ? ` (${a.changes.join(", ")})` : ""}`), "");
@@ -1485,7 +1640,8 @@
     DEFAULT_FT_REASONS, PROTOCOL_LISTS, DEFAULT_CRITERIA, PRISMA_LINKS, STEP_GUIDANCE, MULTI_KEYS,
     reasonList, reasonValue, criterion, reasonLabel, reasonKind, reasonProblem,
     emptyProtocol, defaultProtocol, addDefaultCriteria, unchangedDefaults, normalizeProtocol, nextProtocolId, renumberDraft, isRegistered, protocolProblems, protocolDiff, protocolMarkdown,
-    tagPrefix, isValidCode, slugCode, parseDecision, emptyDecision, tagEdits, columnStatus,
+    tagPrefix, isValidCode, slugCode, parseDecision, emptyDecision, tagEdits, reviewCodes, columnCell,
+    PICO_FIELDS, normalizeSearches, addSearch, addSearchFile, sourceSearches, sourceDoc, syncSearchDocs,
     normDOI, extractPMID, extractDOIFromExtra, normTitle, parseYear,
     findDuplicateGroups,
     cleanLabel, normalizeLabels, syncLabels, isIncludedReport, labelSummary,

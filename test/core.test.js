@@ -35,11 +35,28 @@ test("tag codec: conflicting values are reported", () => {
   assert.deepEqual(d.conflicts, ["ta"]);
 });
 
-test("column status", () => {
-  assert.equal(C.columnStatus([P("sr", "ta=include")]), "TA include");
-  assert.equal(C.columnStatus([P("sr", "ta=include"), P("sr", "ft=exclude")]), "FT exclude");
-  assert.equal(C.columnStatus([P("a", "dup"), P("b", "ta=maybe")]), "a: duplicate; b: TA maybe");
-  assert.equal(C.columnStatus(["unrelated"]), "");
+test("column cell: colour, label and cited criteria per review", () => {
+  const cell = (tags, code) => {
+    const c = C.columnCell(tags, code);
+    return c && { kind: c.kind, label: c.label, reasons: c.reasons, code: c.code, others: c.others };
+  };
+  assert.deepEqual(cell([P("sr", "ta=include"), P("sr", "ta-reason=IC1,IC3")]),
+    { kind: "include", label: "Include TA", reasons: ["IC1", "IC3"], code: "sr", others: 0 });
+  assert.deepEqual(cell([P("sr", "ta=include"), P("sr", "ft=exclude"), P("sr", "ft-reason=EC2")]),
+    { kind: "exclude", label: "Excluded FT", reasons: ["EC2"], code: "sr", others: 0 }, "the full-text decision wins");
+  assert.equal(cell([P("sr", "ta=maybe")]).kind, "maybe");
+  assert.equal(cell([P("sr", "ft=not-retrieved")]).kind, "nr");
+  assert.equal(cell([P("sr", "ta=include"), P("sr", "dup")]).kind, "removed", "a duplicate is removed whatever else it carries");
+  assert.deepEqual(cell([P("sr", "label=Indoor")]), { kind: "", label: "Undecided", reasons: [], code: "sr", others: 0 }, "tags of the review but no decision: undecided, no colour");
+  assert.equal(cell(["unrelated"]), null, "no review in view, no PRISMA tag: empty");
+  assert.deepEqual(cell(["unrelated"], "sr"), { kind: "", label: "Undecided", reasons: [], code: "sr", others: 0 }, "in a review's collection, a record with no decision yet: undecided");
+  const two = [P("a", "ta=exclude"), P("a", "ta-reason=EC1"), P("b", "ft=include"), P("b", "ft-reason=IC2")];
+  assert.deepEqual(cell(two, "b"), { kind: "include", label: "Included", reasons: ["IC2"], code: "b", others: 1 }, "the review in view is shown");
+  assert.equal(cell(two).code, "a", "no review in view: the first one");
+  assert.deepEqual(cell(two, "zz"), { kind: "", label: "Undecided", reasons: [], code: "zz", others: 2 }, "the review in view decides, not the item's other reviews");
+  const rank = (tags) => C.columnCell(tags).rank;
+  assert.ok(rank([P("s", "ft=include")]) < rank([P("s", "ta=include")]), "sorts included first");
+  assert.ok(rank([P("s", "ta=exclude")]) < rank([P("s", "label=x")]), "undecided last");
 });
 
 test("codes", () => {
@@ -647,3 +664,87 @@ test("charts: SVG marks, labels, escaping", () => {
   assert.equal(K.fitText("A very long answer label indeed", 12, 60).endsWith("…"), true);
 });
 
+
+test("protocol: PICO is normalised, diffed and reported", () => {
+  const config = C.normalizeConfig(C.defaultConfig({ name: "SPAD review", code: "spad", collectionKey: "ABCD1234" }));
+  assert.deepEqual(config.protocol.pico, { p: "", i: "", c: "", o: "" }, "empty by default");
+  const before = JSON.parse(JSON.stringify(config.protocol));
+  config.protocol.pico.p = "Mobile robots in low light";
+  config.protocol.pico.o = "Depth error";
+  const p2 = C.normalizeProtocol(JSON.parse(JSON.stringify(config.protocol)));
+  assert.equal(p2.pico.p, "Mobile robots in low light", "kept through a save");
+  assert.deepEqual(C.protocolDiff(before, config.protocol), ["PICO P added", "PICO O added"]);
+  const after = JSON.parse(JSON.stringify(config.protocol));
+  after.pico.o = "";
+  after.pico.p = "Ground robots";
+  assert.deepEqual(C.protocolDiff(config.protocol, after), ["PICO P changed", "PICO O removed"]);
+  assert.match(C.protocolMarkdown(config), /## PICO\n\n- \*\*P\*\* \(Population \/ problem\): Mobile robots in low light\n- \*\*O\*\* \(Outcomes\): Depth error/);
+  assert.match(C.renderReviewNote(config, null), /<h3>PICO<\/h3><ul><li><b>P<\/b> \(Population \/ problem\) Mobile robots in low light<\/li>/);
+  assert.deepEqual(C.normalizeProtocol({ pico: { p: 3, i: "x" } }).pico, { p: "", i: "x", c: "", o: "" }, "junk dropped");
+  assert.deepEqual(C.normalizeProtocol({}).pico, { p: "", i: "", c: "", o: "" }, "a protocol from 1.0 gets an empty PICO");
+});
+
+test("search log: imports per database, hit counts, per-source documentation", () => {
+  const config = C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "ABCD1234" }));
+  assert.deepEqual(config.searches, []);
+  const s1 = C.addSearch(config, { source: "Scopus", query: "TITLE-ABS-KEY(spad)", date: "2026-12-01", hits: null });
+  C.addSearchFile(s1, "scopus-1.bib", 2000, "2026-12-01T10:00:00Z");
+  C.addSearchFile(s1, "scopus-2.bib", 312, "2026-12-01T10:05:00Z");
+  assert.equal(s1.id, "S1");
+  assert.equal(s1.hits, 2312, "hits from the files add up");
+  const s2 = C.addSearch(config, { source: "Web of Science", query: "TS=(spad)", date: "2026-12-02", hits: 90 });
+  C.addSearchFile(s2, "wos.ris", 88);
+  assert.equal(s2.hits, 90, "a reported count is not changed by the files");
+  const s3 = C.addSearch(config, { source: "Scopus", query: "TITLE-ABS-KEY(spad AND robot)", date: "2026-12-10", hits: 5 });
+  assert.equal(s3.id, "S3");
+  assert.equal(C.addSearch(config, { source: "X", date: "yesterday" }).date, "", "a bad date is not stored");
+  config.searches.pop();
+
+  assert.deepEqual(C.sourceDoc(config, "Scopus"), {
+    reported: 2317, date: "2026-12-10", searches: 2,
+    query: "S1: TITLE-ABS-KEY(spad)\n\nS3: TITLE-ABS-KEY(spad AND robot)",
+  }, "two searches in one database: summed, latest date, both strings");
+  assert.equal(C.sourceDoc(config, "Web of Science").query, "TS=(spad)");
+  config.sources.PubMed = { type: "database", reported: 7, date: "2026-11-30", query: "spad[tiab]" };
+  assert.deepEqual(C.sourceDoc(config, "PubMed"), { reported: 7, date: "2026-11-30", query: "spad[tiab]", searches: 0 }, "no logged search: typed values");
+
+  assert.equal(C.syncSearchDocs(config), true);
+  assert.equal(config.sources.Scopus.reported, 2317, "the diagram reads the log");
+  assert.equal(config.sources["Web of Science"].type, "database");
+  assert.equal(C.syncSearchDocs(config), false, "idempotent");
+
+  // saved and read back (the note), IDs not reused
+  const back = C.normalizeConfig(JSON.parse(JSON.stringify(config)));
+  assert.deepEqual(back.searches, config.searches);
+  back.searches = back.searches.filter((x) => x.id !== "S3");
+  assert.equal(C.addSearch(back, { source: "Scopus", query: "q", hits: 1 }).id, "S5", "IDs given out before (S3 removed, S4 popped) are not reused");
+  const junk = C.normalizeSearches([{ id: "S1", source: "A", hits: -3, files: [{ name: "a.bib", imported: "x" }] }, { id: "S1", source: "B" }, { id: "Q2", source: "C" }, { id: "S5", source: "" }]);
+  assert.equal(junk.length, 1);
+  assert.equal(junk[0].hits, null);
+  assert.deepEqual(junk[0].files, [{ name: "a.bib", imported: 0, at: "" }]);
+
+  // a database searched with no record found still gets a row, with 0 identified
+  const empty = C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "K" }));
+  C.addSearchFile(C.addSearch(empty, { source: "ACM Digital Library", query: "q" }), "acm.bib", 0);
+  C.syncSources(empty, []);
+  assert.equal(empty.sources["ACM Digital Library"].reported, 0);
+  assert.match(C.protocolMarkdown(config), /### S1 · Scopus\n\n- Searched on: 2026-12-01\n- Records reported by the database: 2312\n- Files imported: scopus-1.bib \(2000\), scopus-2.bib \(312\)/);
+  assert.match(C.renderReviewNote(config, null), /<h3>Searches<\/h3><ul><li><b>S1<\/b> Scopus, 2026-12-01: 2312 records — <code>TITLE-ABS-KEY\(spad\)<\/code>/);
+});
+
+test("search log: a search typed in Sources is kept when the first file of that database is imported", () => {
+  const config = C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "K" }));
+  config.sources.Scopus = { type: "database", reported: 40, date: "2026-11-20", query: "TITLE-ABS-KEY(spad)" };
+  const s = C.addSearch(config, { source: "Scopus", query: "TITLE-ABS-KEY(spad AND robot)", date: "2026-12-05", hits: null });
+  C.addSearchFile(s, "extra.bib", 3);
+  assert.deepEqual(config.searches.map((x) => [x.id, x.query, x.hits, x.files.length]),
+    [["S1", "TITLE-ABS-KEY(spad)", 40, 0], ["S2", "TITLE-ABS-KEY(spad AND robot)", 3, 1]]);
+  C.syncSearchDocs(config);
+  assert.equal(config.sources.Scopus.reported, 43);
+  assert.equal(config.sources.Scopus.date, "2026-12-05");
+  const t = C.addSearch(config, { source: "Scopus", query: "q3", hits: 1 });
+  assert.equal(t.id, "S3", "only once");
+  const bare = C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "K" }));
+  bare.sources.PubMed = { type: "database", reported: null, date: "", query: "" };
+  assert.equal(C.addSearch(bare, { source: "PubMed", query: "x" }).id, "S1", "nothing typed: no extra entry");
+});

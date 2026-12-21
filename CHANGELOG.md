@@ -2,6 +2,24 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-21
+
+### Changed
+- **Renamed to "Literature Review"** (repository `n0t1cs/zotero-literature-review`, file `zotero-literature-review-<version>.xpi`). Menus, window title and column header use the new name; "PRISMA" stays where it names the PRISMA 2020 guideline (flow diagram, checklist items, guidance). The plugin ID, the `prisma:<code>:…` tags and the review note format are unchanged, so installed copies update by themselves and existing reviews open as before.
+- **Starting a review asks for the research questions** (at least one) and, on a collection that already holds searches, **proposes each subcollection as a source** to check: its record count, the most common "Library Catalog" value and the day its records were added, with its type, search date, reported count and search string to confirm.
+- An empty collection defaults to one subcollection per database, ready for imports.
+
+### Added
+- **New Literature Review…** (Tools menu and collection menu): creates an empty collection and opens the review window on it.
+- **Import search results** on the Sources step: a BibTeX, RIS or any Zotero-readable export goes into a subcollection named after its database, with the search string, search date and reported count. Several files of one search join the same entry. A review that treated the whole collection as one search switches to one subcollection per database on the first import, after asking.
+- **Search log**: every search with its string, date, reported count and imported files; correct or remove an entry, export it as Markdown. It feeds the per-source documentation (PRISMA 2020 items 6–7), the review note and the protocol export. A search typed in Sources before the first import of that database becomes a log entry of its own.
+- **PICO** (population, intervention, comparison, outcomes) on the Protocol step: optional, registered with the protocol, tracked in amendments, in the protocol export and the review note.
+- **Colour-coded "Review" column** in Zotero's item list, shown by default: green included, red excluded, yellow maybe, grey not retrieved or removed, no colour undecided, followed by the criteria cited; the tooltip spells each criterion out. In a review's collection it shows that review, undecided records included. Sorting puts included papers first.
+
+### Fixed
+- The item-list column was hidden unless switched on by hand, and Zotero did not remember switching it on.
+- The column did not redraw after a review was created or removed while Zotero's item list was open.
+
 ## [1.0.0] - 2026-12-17
 
 First stable release: the full PRISMA 2020 pipeline from protocol to data extraction and report.
@@ -57,8 +75,9 @@ First stable release: the full PRISMA 2020 pipeline from protocol to data extrac
 ### Added
 - First version: sources from subcollections or the Library Catalog field, deduplication (DOI, PMID, title + year), title/abstract and full-text screening, PRISMA 2020 flow diagram (SVG), decision log CSV, counts JSON, review note.
 
-[1.0.0]: https://github.com/n0t1cs/zotero-prisma/releases/tag/v1.0.0
-[0.3.1]: https://github.com/n0t1cs/zotero-prisma/releases/tag/v0.3.1
-[0.3.0]: https://github.com/n0t1cs/zotero-prisma/releases/tag/v0.3.0
-[0.2.0]: https://github.com/n0t1cs/zotero-prisma/releases/tag/v0.2.0
-[0.1.0]: https://github.com/n0t1cs/zotero-prisma/commits/main
+[1.1.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.1.0
+[1.0.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.0.0
+[0.3.1]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v0.3.1
+[0.3.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v0.3.0
+[0.2.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v0.2.0
+[0.1.0]: https://github.com/n0t1cs/zotero-literature-review/commits/main

@@ -59,6 +59,8 @@ async function openAndProbe(collection) {
     url: rw.location.href,
     build: rw.getComputedStyle(rw.document.documentElement).getPropertyValue("--zp-build").trim().replace(/"/g, ""),
     iconWidth: icon ? Math.round(icon.getBoundingClientRect().width) : null,
+    // the main window's strings (menus): each build's .ftl carries its own probe message
+    ftl: await Zotero.getMainWindow().document.l10n.formatValue("zprisma-build-probe").catch((e) => `error: ${e}`),
   });
   rw.close();
   await delay(300);

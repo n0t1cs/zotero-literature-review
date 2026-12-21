@@ -1,4 +1,4 @@
-/* PRISMA review window controller. */
+/* Literature Review window controller. */
 /* global PrismaCore, PrismaDiagram, PrismaCharts, createPrismaAdapter, ChromeUtils, IOUtils,
    h, append, clear, icon, iconBtn, dropdown, menuButton, toggle, modal, toast, closePop, popOpen, popKey,
    autosize, pill, modalOpen */
@@ -45,6 +45,8 @@ const S = {
   protoEdit: null, // { note, before, draft } while amending a registered protocol
   undo: null, // { stage, id, fields } of the last screening decision
   openQuery: new Set(), // sources whose search-string row is open
+  imp: null, // the import form's entries (Sources step): { path, file, source, other, search, query, date, hits }
+  openSearch: new Set(), // search-log entries being edited
   ex: { mode: null, filter: "open", query: "", current: null, order: [] }, // data extraction view
   exTimer: null,
   charts: [], // redraw functions of the report's charts (window resize)
@@ -176,10 +178,10 @@ async function init() {
 
   const { review, duplicates } = await A.findReview(S.libraryID, S.collectionKey);
   if (duplicates > 0) {
-    banner(`${duplicates + 1} PRISMA config notes exist for this scope; using the most recently modified one. Delete the others.`);
+    banner(`${duplicates + 1} review config notes exist for this scope; using the most recently modified one. Delete the others.`);
   }
   if (!review) {
-    renderCreate();
+    await renderCreate();
     return;
   }
   S.note = review.note;
@@ -208,27 +210,117 @@ function sourceModeOptions(collectionKey) {
   ];
 }
 
-function renderCreate() {
+async function renderCreate() {
   $("steps").hidden = true;
   for (const b of document.querySelectorAll("#top-buttons .reload")) b.hidden = true;
   const coll = S.collectionKey ? A.getCollection(S.libraryID, S.collectionKey) : null;
   const scopeName = coll ? coll.name : A.getLibrary(S.libraryID).name;
-  const subcols = coll ? coll.getChildCollections(false, false).map((c) => c.name) : [];
-  let mode = coll ? (subcols.length ? "subcollection" : "single") : "libraryCatalog";
+  const found = coll ? await A.describeCollection(S.libraryID, S.collectionKey) : { loose: 0, subcollections: [] };
+  const subs = found.subcollections;
+  const empty = !!coll && !subs.length && !found.loose;
+  // An empty collection: the searches are imported in the review window, one subcollection each.
+  let mode = coll ? (subs.length || empty ? "subcollection" : "single") : "libraryCatalog";
 
   const name = h("input", { type: "text", value: `${scopeName} systematic review` });
   const code = h("input", { type: "text", value: Core.slugCode(scopeName), style: "width:220px" });
-  const single = h("input", { type: "text", placeholder: "e.g. Scopus" });
-  const singleField = field("Database name", single, "Shown as the source in the PRISMA diagram. You can change it later.");
-  singleField.hidden = mode !== "single";
-  const modeDD = dropdown({
-    value: mode, cls: "full", options: sourceModeOptions(S.collectionKey),
-    onChange: (v) => { mode = v; singleField.hidden = v !== "single"; },
-  });
   const err = h("div", { class: "err small" });
 
-  const create = btn("Create review", async () => {
+  // ---- research questions: required before anything else
+  const rqs = [""];
+  const rqWrap = h("div", { class: "crit-list" });
+  const paintRQs = () => {
+    clear(rqWrap);
+    rqs.forEach((text, i) => {
+      const ta = h("textarea", { class: "autosize", rows: "1", placeholder: i ? "Another research question (optional)" : "e.g. Which methods have been used to …, and how were they evaluated?", dataset: { rq: String(i) } }, text);
+      ta.addEventListener("input", () => { rqs[i] = ta.value; autosize(ta); check(); });
+      ta.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          if (ta.value.trim()) { rqs.splice(i + 1, 0, ""); paintRQs(); rqWrap.querySelectorAll("textarea")[i + 1].focus(); }
+        }
+      });
+      append(rqWrap, h("div", { class: "crit-row" }, h("span", { class: "crit-id rqs" }, `RQ${i + 1}`), ta,
+        rqs.length > 1 ? iconBtn("x", "Remove", () => { rqs.splice(i, 1); paintRQs(); check(); }, { sm: true }) : null));
+    });
+    autosizeAll(rqWrap);
+  };
+
+  // ---- sources found in the collection: confirmed (type, date, hits, search string) before the review starts
+  const rows = subs.map((x) => ({ name: x.name, n: x.n, catalog: x.catalog, firstAdded: x.firstAdded, type: Core.guessSourceType(x.name), date: "", reported: "", query: "" }));
+  const single = { name: "", n: found.loose, catalog: null, firstAdded: null, type: "database", date: "", reported: "", query: "" };
+  const srcWrap = h("div");
+  const sourceRow = (r, isSingle) => {
+    const date = h("input", { type: "text", class: "input-date", value: r.date, placeholder: "YYYY-MM-DD" });
+    date.addEventListener("input", () => { r.date = date.value.trim(); check(); });
+    const rep = h("input", { type: "number", class: "input-num", min: "0", step: "1", value: r.reported, placeholder: String(r.n), title: "Records the database reported. Left empty, the number in Zotero is used." });
+    rep.addEventListener("input", () => { r.reported = rep.value.trim(); check(); });
+    const q = h("textarea", { class: "autosize mono", rows: "1", placeholder: "Exact search string as run" }, r.query);
+    q.addEventListener("input", () => { r.query = q.value; autosize(q); check(); });
+    const typeDD = dropdown({ value: r.type, cls: "sm", options: SOURCE_TYPE_OPTIONS, onChange: (v) => { r.type = v; } });
+    let title;
+    if (isSingle) {
+      const nm = h("input", { type: "text", value: r.name, placeholder: "Database name, e.g. Scopus", class: "src-name-in" });
+      nm.addEventListener("input", () => { r.name = nm.value; check(); });
+      title = nm;
+    } else {
+      title = h("span", { class: "src-name" }, r.name);
+    }
+    const hints = [h("span", null, plural(r.n, "record"))];
+    if (r.catalog) hints.push(h("span", { title: "Most common “Library Catalog” value of its records" }, `Library Catalog: ${r.catalog.value}${r.catalog.n < r.n ? ` (${r.catalog.n} of ${r.n})` : ""}`));
+    if (r.firstAdded) {
+      hints.push(h("span", null, `Added to Zotero ${fmtDate(r.firstAdded)}`,
+        h("button", { type: "button", class: "linkish", title: "Use as the search date (check it)", onclick: () => { r.date = r.firstAdded; date.value = r.date; check(); } }, "use as search date")));
+    }
+    return h("div", { class: "src-confirm" },
+      h("div", { class: "src-head" }, icon(isSingle ? "database" : "layers"), title, h("span", { class: "grow" }), typeDD),
+      h("div", { class: "src-hints" }, hints),
+      h("div", { class: "src-fields" },
+        field("Searched on", date),
+        field("Records reported", rep),
+        h("div", { class: "src-q" }, field("Search string", q))));
+  };
+  const paintSources = () => {
+    clear(srcWrap);
+    if (mode === "subcollection" && rows.length) {
+      append(srcWrap,
+        h("p", { class: "hint", style: "margin:0 0 10px" }, `Each subcollection of “${scopeName}” is one source. Check what was found and add what PRISMA asks for each search (items 6–7); you can complete it later in Sources.`),
+        rows.map((r) => sourceRow(r, false)),
+        found.loose ? callout("warn", "warn", `${plural(found.loose, "record")} directly in “${scopeName}”`,
+          "They are in no subcollection, so they have no source. Move them into the subcollection of the database they came from.") : null);
+    } else if (mode === "single" && coll) {
+      append(srcWrap,
+        h("p", { class: "hint", style: "margin:0 0 10px" }, "Every record in the collection comes from this one search."),
+        sourceRow(single, true));
+    } else if (mode === "subcollection" && empty) {
+      append(srcWrap, callout("info", "info", "This collection is empty — that is fine",
+        "Create the review, then import each database’s exported results in Sources with the search string you ran. Each search gets its own subcollection."));
+    } else if (mode === "subcollection") {
+      append(srcWrap, callout("info", "info", "No subcollections yet", "Import each database’s results in Sources; each gets its own subcollection."));
+    } else {
+      append(srcWrap, h("p", { class: "hint", style: "margin:0" }, "Each record’s source is read from its “Library Catalog” field. Check the sources in the Sources step."));
+    }
+    autosizeAll(srcWrap);
+  };
+  const modeDD = dropdown({
+    value: mode, cls: "full", options: sourceModeOptions(S.collectionKey),
+    onChange: (v) => { mode = v; paintSources(); check(); },
+  });
+
+  const problem = () => {
+    if (!rqs.some((x) => x.trim())) return "Write at least one research question.";
+    if (mode === "single" && coll && !single.name.trim()) return "Name the database the records come from.";
+    const bad = (mode === "single" ? [single] : mode === "subcollection" ? rows : [])
+      .find((r) => (r.date && !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(r.date)) || (r.reported !== "" && !(Number.isInteger(Number(r.reported)) && Number(r.reported) >= 0)));
+    if (bad) return `${bad.name || "Source"}: date as YYYY-MM-DD, records reported as a whole number.`;
+    return null;
+  };
+  const create = btn("Confirm and create review", async () => {
     err.textContent = "";
+    const p = problem();
+    if (p) {
+      err.textContent = p;
+      return;
+    }
     const c = code.value.trim();
     if (!Core.isValidCode(c)) {
       err.textContent = "Code: 1–24 characters, lowercase letters, digits and dashes, starting with a letter or digit.";
@@ -241,36 +333,59 @@ function renderCreate() {
     }
     const config = Core.normalizeConfig(Core.defaultConfig({ name: name.value.trim(), code: c, collectionKey: S.collectionKey }));
     config.sourceMode = mode;
-    config.singleSource = single.value.trim();
+    config.protocol.rqs = rqs.map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean).map((text, i) => ({ id: `RQ${i + 1}`, text }));
+    config.protocol.seq.RQ = config.protocol.rqs.length;
+    const confirmed = mode === "subcollection" ? rows : mode === "single" && coll ? [single] : [];
+    if (mode === "single") config.singleSource = single.name.replace(/\s+/g, " ").trim();
+    for (const r of confirmed) {
+      const key = mode === "single" ? (config.singleSource || "Database search") : r.name;
+      config.sources[key] = {
+        type: r.type, date: r.date, query: r.query.trim(),
+        reported: r.reported === "" ? null : Number(r.reported),
+      };
+    }
     S.config = config;
     S.note = await A.saveReview(S.libraryID, config, null, null);
     if (Zotero.PrismaPipeline) Zotero.PrismaPipeline.invalidate(S.libraryID);
     for (const b of document.querySelectorAll("#top-buttons .reload")) b.hidden = false;
     await reload(false);
     switchTab("protocol");
-    toast("Review created. Start by writing and registering the protocol.");
+    toast("Review created. Next: PICO and the eligibility criteria, then register the protocol.");
   }, "primary", { disabled: !S.editable, busy: true });
+  const check = () => {
+    const p = problem();
+    create.disabled = !S.editable || !!p;
+    create.title = p || "";
+  };
 
   const arrow = () => icon("right");
   const main = clear($("main"));
   append(main, h("div", { class: "create" }, card(null, null, [
-    h("h2", null, "Start a systematic review"),
+    h("h2", null, "Start a literature review"),
     h("p", { class: "muted" },
       "Runs the PRISMA 2020 pipeline on ", h("b", null, scopeName),
       ". The review’s settings and protocol live in a note inside this ", S.collectionKey ? "collection" : "library",
       "; each screening decision is a tag on the item, so everything syncs with Zotero."),
     h("div", { class: "flow-preview" },
       pill("Protocol", "acc"), arrow(), pill("Sources"), arrow(), pill("Deduplication"), arrow(),
-      pill("Title/abstract"), arrow(), pill("Full text"), arrow(), pill("Report")),
-    field("Review title", name),
-    field("Review code", code, "Tag namespace, e.g. prisma:<code>:ta=include. It cannot be changed later."),
-    field("Where do the records come from?", modeDD,
-      S.collectionKey
-        ? (subcols.length ? `Subcollections found: ${subcols.join(", ")}.` : "No subcollections yet. If you ran several searches, import each into its own subcollection.")
-        : "Library-wide reviews use the “Library Catalog” field."),
-    singleField,
+      pill("Title/abstract"), arrow(), pill("Full text"), arrow(), pill("Data extraction"), arrow(), pill("Report")),
+    h("div", { class: "grid2 fields" },
+      field("Review title", name),
+      field("Review code", code, "Tag namespace, e.g. prisma:<code>:ta=include. It cannot be changed later.")),
+    h("div", { class: "create-sec" },
+      h("h3", null, icon("question"), "Research questions"),
+      h("p", { class: "hint" }, "Required. Screening is judged against them; you can refine them in the protocol until it is registered."),
+      rqWrap,
+      h("button", { type: "button", class: "btn sm ghost", style: "margin-top:6px", onclick: () => { rqs.push(""); paintRQs(); check(); } }, icon("plus"), "Add research question")),
+    h("div", { class: "create-sec" },
+      h("h3", null, icon("database"), coll && subs.length ? `Sources found (${subs.length})` : "Sources"),
+      field("Where do the records come from?", modeDD),
+      srcWrap),
     h("div", { class: "row", style: "margin-top:18px" }, create, err),
   ])));
+  paintRQs();
+  paintSources();
+  check();
 }
 
 // ====================================================================== data
@@ -299,7 +414,7 @@ async function reload(render = true) {
     banner(null);
   }
   $("review-title").textContent = S.config.name;
-  document.title = `PRISMA — ${S.config.name}`;
+  document.title = `Literature Review — ${S.config.name}`;
   $("steps").hidden = false;
   recompute();
   if (render) renderTab();
@@ -653,6 +768,10 @@ function draftRegistrationCard() {
       item(nEC ? "ok" : "todo", "Exclusion criteria", nEC ? String(nEC) : "Required", "proto-ec"),
       empty.length ? item("warn", "Empty items", empty.join(", "), null) : null,
       item(p.objective.trim() ? "ok" : "opt", "Objective", p.objective.trim() ? "Written" : "Recommended", "proto-review"),
+      (() => {
+        const n = Core.PICO_FIELDS.filter((f) => (p.pico[f.key] || "").trim()).length;
+        return item(n === 4 ? "ok" : "opt", "PICO", n ? `${n} of 4` : "Optional", "proto-pico");
+      })(),
       nIC + nEC ? item(defaults.length ? "opt" : "ok", "Criteria adapted to this review", defaults.length ? `${defaults.length} still default` : "Done", "proto-ic") : null,
       item(p.registry ? "ok" : "opt", "External registration", p.registry ? "Recorded" : "Optional", "proto-review")),
     h("div", { class: "rail-actions" }, btn("Register protocol", registerProtocol, "primary", { icon: "shield", disabled: !ready || !S.editable })),
@@ -778,7 +897,7 @@ function renderProtocol(main) {
   nameIn.addEventListener("change", () => {
     c.name = nameIn.value.trim() || c.name;
     $("review-title").textContent = c.name;
-    document.title = `PRISMA — ${c.name}`;
+    document.title = `Literature Review — ${c.name}`;
     scheduleSave();
   });
   let objective;
@@ -800,6 +919,7 @@ function renderProtocol(main) {
       field("External registration (optional)", registry, editable ? "PROSPERO, OSF or another registry record, if the protocol is also registered there." : null)),
     field("Objective", objective, editable ? "What the review sets out to answer, in one or two sentences." : null),
   ])));
+  col.append(withId("proto-pico", picoCard(p, editable)));
   col.append(withId("proto-rqs", card("Research questions", "question", [listEditor("RQ", editable, usage)], { sub: "Required: write your own. RQ1, RQ2… are listed in the report and the review note." })));
   if (!registered && editable) {
     const empty = ["include", "exclude"].filter((k) => !p[k].length);
@@ -823,6 +943,25 @@ function renderProtocol(main) {
   rail.append(guidanceCard("protocol"));
   main.append(page);
   autosizeAll(page);
+}
+
+/** PICO: the starting points of the question, before the search. Optional; locked with the protocol. */
+function picoCard(p, editable) {
+  const rows = Core.PICO_FIELDS.map((f) => {
+    let control;
+    if (editable) {
+      control = h("textarea", { class: "autosize", rows: "1", placeholder: f.ph, dataset: { pico: f.key } }, p.pico[f.key]);
+      control.addEventListener("input", () => { p.pico[f.key] = control.value; autosize(control); protoChanged(false); });
+      control.addEventListener("change", () => { p.pico[f.key] = control.value.replace(/\s+/g, " ").trim(); protoChanged(false); });
+    } else {
+      control = h("div", { class: "crit-static" }, (p.pico[f.key] || "").trim() || h("span", { class: "faint" }, "(none)"));
+    }
+    return h("div", { class: "crit-row pico-row" },
+      h("span", { class: "crit-id pico-id", title: f.label }, f.letter),
+      h("div", { class: "pico-body" }, h("span", { class: "pico-label" }, f.label), control));
+  });
+  return card("PICO", "layers", [h("div", { class: "crit-list" }, rows)],
+    { sub: "Optional starting points of the question. They guide the search strings and the criteria, and are registered with the protocol." });
 }
 
 // ---------------------------------------------------------------------- labels
@@ -1116,8 +1255,10 @@ function renderSources(main) {
   const m = f.main;
   const { page, col, rail } = stepPage(h("div", { class: "page-head" }, h("div", null,
     h("h2", null, "Sources"),
-    h("p", { class: "lead" }, "Where each record came from (PRISMA “Identification”). Record the hit count and the search string of every database so the report can show them."))));
+    h("p", { class: "lead" }, "Where each record came from (PRISMA “Identification”). Import each database’s exported results here with the search string you ran, or record the hit count and search string of sources already in Zotero."))));
   col.append(statCards());
+  col.append(importCard());
+  if ((c.searches || []).length) col.append(searchLogCard());
 
   const unassigned = S.records.filter((r) => Core.effectiveSources(r).includes(Core.UNASSIGNED)).length;
   if (unassigned) {
@@ -1166,11 +1307,12 @@ function renderSources(main) {
   const tbody = h("tbody");
   for (const [name, n] of [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const cfg = c.sources[name] || (c.sources[name] = { type: Core.guessSourceType(name), reported: null, date: "", query: "" });
+    const logged = Core.sourceSearches(c, name);
     const typeDD = dropdown({
       value: cfg.type, cls: "sm", options: SOURCE_TYPE_OPTIONS, disabled: !S.editable,
       onChange: (v) => { cfg.type = v; recompute(); scheduleSave(); renderTab(); },
     });
-    const rep = h("input", { type: "number", class: "input-num", min: "0", step: "1", value: cfg.reported == null ? "" : String(cfg.reported), placeholder: "—", disabled: !S.editable });
+    const rep = h("input", { type: "number", class: "input-num", min: "0", step: "1", value: cfg.reported == null ? "" : String(cfg.reported), placeholder: "—", disabled: !S.editable || logged.length > 0, title: logged.length ? "From the search log" : null });
     rep.addEventListener("change", () => {
       const v = rep.value.trim() === "" ? null : Math.max(0, Math.floor(Number(rep.value)));
       cfg.reported = Number.isFinite(v) ? v : null;
@@ -1178,11 +1320,14 @@ function renderSources(main) {
       scheduleSave();
       renderTab();
     });
-    const date = h("input", { type: "text", class: "input-date", value: cfg.date || "", placeholder: "YYYY-MM-DD", disabled: !S.editable });
+    const date = h("input", { type: "text", class: "input-date", value: cfg.date || "", placeholder: "YYYY-MM-DD", disabled: !S.editable || logged.length > 0, title: logged.length ? "From the search log" : null });
     date.addEventListener("change", () => { cfg.date = date.value.trim(); scheduleSave(); });
     const open = S.openQuery.has(name);
-    const qBtn = h("button", { type: "button", class: "btn sm ghost", onclick: () => { if (open) S.openQuery.delete(name); else S.openQuery.add(name); renderTab(); } },
-      icon(cfg.query ? "edit" : "plus"), cfg.query ? "Search string" : "Add search string");
+    const qBtn = logged.length
+      ? h("button", { type: "button", class: "btn sm ghost", title: "Search strings are kept in the search log", onclick: () => jumpTo("search-log") },
+        icon("search"), plural(logged.length, "search", "searches"))
+      : h("button", { type: "button", class: "btn sm ghost", onclick: () => { if (open) S.openQuery.delete(name); else S.openQuery.add(name); renderTab(); } },
+        icon(cfg.query ? "edit" : "plus"), cfg.query ? "Search string" : "Add search string");
     const mismatch = cfg.reported != null && cfg.reported !== n;
     tbody.append(h("tr", null,
       h("td", null, h("div", { class: "source-name" }, name),
@@ -1192,7 +1337,7 @@ function renderSources(main) {
       h("td", { class: "num" }, rep),
       h("td", null, date),
       h("td", null, qBtn)));
-    if (open) {
+    if (open && !logged.length) {
       const q = h("textarea", { rows: "3", placeholder: "Paste the exact search string as run, e.g. TITLE-ABS-KEY(…)", disabled: !S.editable }, cfg.query || "");
       q.addEventListener("change", () => { cfg.query = q.value; scheduleSave(); });
       tbody.append(h("tr", { class: "query-row" }, h("td", { colspan: "6" }, q)));
@@ -1217,10 +1362,324 @@ function renderSources(main) {
   main.append(page);
 }
 
+// ---------------------------------------------------------------------- import search results
+
+const COMMON_DATABASES = ["Scopus", "Web of Science", "PubMed", "IEEE Xplore", "ACM Digital Library", "Embase", "Google Scholar", "arXiv"];
+const NEW_SOURCE = "\u0000other";
+const NEW_SEARCH = "\u0000new";
+const today = () => new Date().toISOString().slice(0, 10);
+
+/** Why records cannot be imported here, or null. */
+function importBlocker() {
+  const c = S.config;
+  if (!S.editable) return "This library is read-only.";
+  if (!c.collectionKey) return "This review covers the whole library, so records are not imported into it. Start a review on a collection (New Literature Review… in the Tools menu) to import searches here.";
+  if (c.sourceMode === "libraryCatalog") return "This review reads each record’s source from its “Library Catalog” field. To import searches here, switch “Source attribution” to one subcollection per database.";
+  return null;
+}
+
+function importForm() {
+  if (!S.imp) {
+    S.imp = { path: null, file: "", source: null, other: "", search: NEW_SEARCH, query: "", date: today(), hits: "" };
+  }
+  return S.imp;
+}
+
+function importSourceOptions() {
+  const c = S.config;
+  const have = Object.keys(c.sources).filter((n) => n !== Core.UNASSIGNED).sort((a, b) => a.localeCompare(b));
+  const opts = have.map((n) => ({ value: n, label: n, sub: `In this review · ${plural(Core.sourceSearches(c, n).length, "search", "searches")} logged` }));
+  for (const n of COMMON_DATABASES) if (!have.includes(n)) opts.push({ value: n, label: n });
+  opts.push({ value: NEW_SOURCE, label: "Other…", sub: "Type the database name" });
+  return opts;
+}
+
+/** The import form: a file, the database it came from, and the search that produced it. */
+function importCard() {
+  const blocked = importBlocker();
+  if (blocked) {
+    return card("Import search results", "download", [h("p", { class: "muted", style: "margin:0" }, blocked)]);
+  }
+  const c = S.config;
+  const f = importForm();
+  const source = () => (f.source === NEW_SOURCE ? f.other.replace(/\s+/g, " ").trim() : f.source || "");
+  const searches = () => Core.sourceSearches(c, source());
+  const existing = () => searches().find((x) => x.id === f.search) || null;
+
+  const fileName = h("span", { class: `imp-file${f.path ? "" : " faint"}`, title: f.path || "" }, f.file || "No file chosen");
+  const pick = btn("Choose file…", async () => {
+    const path = await pickImportFile();
+    if (!path) return;
+    f.path = path;
+    f.file = PathUtils.filename(path);
+    fileName.textContent = f.file;
+    fileName.title = path;
+    fileName.classList.remove("faint");
+    check();
+  }, null, { icon: "file" });
+
+  const other = h("input", { type: "text", value: f.other, placeholder: "e.g. Dimensions", maxlength: "60" });
+  other.addEventListener("input", () => { f.other = other.value; check(); });
+  const otherField = field("Database name", other);
+  otherField.hidden = f.source !== NEW_SOURCE;
+  const sourceDD = dropdown({
+    value: f.source, cls: "full", placeholder: "Choose the database…", options: importSourceOptions(),
+    onChange: (v) => {
+      f.source = v;
+      f.search = NEW_SEARCH;
+      otherField.hidden = v !== NEW_SOURCE;
+      if (v === NEW_SOURCE) other.focus();
+      paintSearch();
+      check();
+    },
+  });
+
+  const query = h("textarea", { class: "autosize mono", rows: "3", placeholder: "Paste the exact search string you ran, e.g. TITLE-ABS-KEY ( spad AND ( lidar OR \"depth sensing\" ) )" }, f.query);
+  query.addEventListener("input", () => { f.query = query.value; autosize(query); check(); });
+  const date = h("input", { type: "text", class: "input-date", value: f.date, placeholder: "YYYY-MM-DD" });
+  date.addEventListener("input", () => { f.date = date.value.trim(); check(); });
+  const hits = h("input", { type: "number", class: "input-num", min: "0", step: "1", value: f.hits, placeholder: "From the file" });
+  hits.addEventListener("input", () => { f.hits = hits.value.trim(); check(); });
+
+  const searchWrap = h("div");
+  const paintSearch = () => {
+    clear(searchWrap);
+    const ss = searches();
+    if (!ss.length) {
+      f.search = NEW_SEARCH;
+      return;
+    }
+    append(searchWrap, field("Search", dropdown({
+      value: f.search, cls: "full",
+      options: [{ value: NEW_SEARCH, label: "A new search", sub: "Another search string or another date" },
+        ...ss.map((x) => ({ value: x.id, label: `${x.id} · ${x.date || "no date"}`, sub: `More records from this search (${plural(x.files.length, "file")} so far)` }))],
+      onChange: (v) => { f.search = v; paintFields(); check(); },
+    }), "Databases cap each export (Scopus 2,000 or 20,000 records, Web of Science 1,000): import every file of one search into the same entry."));
+    paintFields();
+  };
+  const paintFields = () => {
+    const ex = existing();
+    for (const el of [query, date, hits]) el.disabled = !!ex;
+    if (ex) {
+      query.value = ex.query;
+      date.value = ex.date;
+      hits.value = ex.hitsAuto ? "" : String(ex.hits);
+    } else {
+      query.value = f.query;
+      date.value = f.date;
+      hits.value = f.hits;
+    }
+    autosize(query);
+  };
+
+  const err = h("div", { class: "err small" });
+  const go = btn("Import", () => runImport(), "primary", { icon: "download", busy: true });
+  const problem = () => {
+    if (!f.path) return "Choose the exported file.";
+    const name = source();
+    if (!name) return "Choose the database these records came from.";
+    if (name === Core.UNASSIGNED) return "Choose another name for the database.";
+    if (existing()) return null;
+    if (!f.query.trim()) return "Paste the search string: PRISMA 2020 item 7 asks for the full search of every database.";
+    if (f.date && !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(f.date)) return "Date: YYYY-MM-DD.";
+    if (f.hits !== "" && !(Number.isInteger(Number(f.hits)) && Number(f.hits) >= 0)) return "Records reported: a whole number, or leave it empty.";
+    return null;
+  };
+  const check = () => {
+    const p = problem();
+    go.disabled = !!p;
+    go.title = p || "";
+  };
+  const runImport = async () => {
+    const p = problem();
+    if (p) {
+      err.textContent = p;
+      return;
+    }
+    err.textContent = "";
+    const ex = existing();
+    const done = await importSearch({
+      path: f.path, source: source(), searchId: ex ? ex.id : null,
+      query: f.query, date: f.date, hits: f.hits === "" ? null : Number(f.hits),
+    });
+    if (!done) return;
+    S.imp = { path: null, file: "", source: done.source, other: "", search: done.search.id, query: "", date: today(), hits: "" };
+  };
+
+  paintSearch();
+  check();
+  const notRegistered = !Core.isRegistered(c);
+  return card("Import search results", "download", [
+    notRegistered ? callout("info", "info", "The protocol is not registered yet",
+      "PRISMA expects the search to follow the registered protocol. You can import now; screening stays locked until the protocol is registered.") : null,
+    h("div", { class: "imp-grid" },
+      field("Exported file", h("div", { class: "row imp-pick" }, pick, fileName), "BibTeX (.bib), RIS (.ris) or any format Zotero imports."),
+      h("div", null, field("Database", sourceDD), otherField)),
+    searchWrap,
+    field("Search string", query),
+    h("div", { class: "grid2 fields" },
+      field("Searched on", date, "The date the search was run."),
+      field("Records reported by the database", hits, "Optional. Left empty, the number of records in the file is used.")),
+    h("div", { class: "row", style: "margin-top:6px" }, go, err),
+  ], {
+    sub: c.sourceMode === "subcollection" ? "Each database gets its own subcollection" : null,
+    foot: [h("span", { class: "hint" }, "Records go into a subcollection named after the database, inside the review collection, and the search is saved in the search log with the file’s name. Nothing is deduplicated on import: use the Deduplication step afterwards.")],
+  });
+}
+
+async function pickImportFile() {
+  const { FilePicker } = ChromeUtils.importESModule("chrome://zotero/content/modules/filePicker.mjs");
+  const fp = new FilePicker();
+  fp.init(window, "Import search results", fp.modeOpen);
+  fp.appendFilter("BibTeX, RIS and other reference files", "*.bib; *.bibtex; *.ris; *.nbib; *.enw; *.txt; *.xml; *.json");
+  fp.appendFilters(fp.filterAll);
+  const rv = await fp.show();
+  return rv === fp.returnOK ? fp.file : null;
+}
+
+/**
+ * Import one exported file as (part of) a search: into the database's subcollection, then logged.
+ * searchId: add the file to that logged search; else a new search with query, date and hits.
+ * Returns { source, search, items } or null when the reviewer cancelled.
+ */
+async function importSearch({ path, source, searchId, query, date, hits }) {
+  const c = S.config;
+  const blocked = importBlocker();
+  if (blocked) throw new Error(blocked);
+  if (c.sourceMode === "single") {
+    const loose = A.getCollection(S.libraryID, c.collectionKey).getChildItems(false, false).filter((it) => it.isRegularItem()).length;
+    const name = c.singleSource || "Database search";
+    if (loose) {
+      const ok = await modal({
+        title: "Switch to one subcollection per database?",
+        body: h("div", null,
+          h("p", null, `This review treats the whole collection as one search (“${name}”). Imported searches each get their own subcollection, so the review switches to one subcollection per database.`),
+          h("p", null, `The ${plural(loose, "record")} now directly in the collection move into a subcollection “${name}”. Decisions, notes and files stay with them.`)),
+        confirmLabel: "Switch and import",
+      });
+      if (!ok) return null;
+      await A.moveLooseItems(S.libraryID, c.collectionKey, name);
+    }
+    c.sourceMode = "subcollection";
+  }
+  setStatus(`Importing ${PathUtils.filename(path)}…`);
+  const coll = await A.ensureSubcollection(S.libraryID, c.collectionKey, source);
+  const { items, format } = await A.importFile(S.libraryID, coll.id, path);
+  let search = searchId ? Core.sourceSearches(c, source).find((x) => x.id === searchId) : null;
+  if (!search) search = Core.addSearch(c, { source, query, date, hits });
+  Core.addSearchFile(search, PathUtils.filename(path), items.length);
+  if (!c.sources[source]) c.sources[source] = { type: Core.guessSourceType(source), reported: null, date: "", query: "" };
+  Core.syncSearchDocs(c);
+  await saveNow();
+  if (Zotero.PrismaPipeline) Zotero.PrismaPipeline.invalidate(S.libraryID);
+  await reload();
+  const msg = items.length
+    ? `Imported ${plural(items.length, "record")} from ${source} (${search.id}, ${format}).`
+    : `The file had no records to import. ${search.id} is logged for ${source} with 0 records.`;
+  toast(msg);
+  setStatus(msg);
+  return { source, search, items };
+}
+
+/** The search log: every search run, the files imported from it, and its search string. */
+function searchLogCard() {
+  const c = S.config;
+  const rows = c.searches.map((x) => {
+    const editing = S.openSearch.has(x.id);
+    const files = x.files.length
+      ? x.files.map((f) => h("span", { class: "file-chip", title: f.at ? `Imported ${fmtDate(f.at)}` : null }, icon("file"), f.name, h("b", null, String(f.imported))))
+      : [h("span", { class: "faint" }, "no file")];
+    const head = h("div", { class: "slog-head" },
+      h("span", { class: "crit-id" }, x.id),
+      h("span", { class: "slog-src" }, x.source),
+      h("span", { class: "slog-meta" }, x.date ? fmtDate(x.date) : h("span", { class: "warn" }, "no date")),
+      h("span", { class: "slog-meta", title: x.hitsAuto ? "Counted from the imported files" : "Reported by the database" },
+        `${x.hits == null ? "?" : x.hits} records${x.hitsAuto ? " (from files)" : ""}`),
+      h("span", { class: "grow" }),
+      S.editable ? iconBtn(editing ? "check" : "edit", editing ? "Done" : "Correct this entry", () => {
+        if (editing) S.openSearch.delete(x.id); else S.openSearch.add(x.id);
+        renderTab();
+      }, { sm: true }) : null,
+      S.editable ? iconBtn("trash", "Remove from the log", () => removeSearch(x), { sm: true }) : null);
+    let body;
+    if (editing) {
+      const q = h("textarea", { class: "autosize mono", rows: "2" }, x.query);
+      q.addEventListener("change", () => { x.query = q.value.trim(); searchEdited(); });
+      const d = h("input", { type: "text", class: "input-date", value: x.date, placeholder: "YYYY-MM-DD" });
+      d.addEventListener("change", () => {
+        const v = d.value.trim();
+        if (v && !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(v)) { toast("Date: YYYY-MM-DD.", { kind: "err" }); d.value = x.date; return; }
+        x.date = v;
+        searchEdited();
+      });
+      const n = h("input", { type: "number", class: "input-num", min: "0", step: "1", value: x.hitsAuto ? "" : String(x.hits), placeholder: String(x.files.reduce((a, f) => a + f.imported, 0)) });
+      n.addEventListener("change", () => {
+        const v = n.value.trim();
+        if (v === "") {
+          x.hitsAuto = true;
+          x.hits = x.files.reduce((a, f) => a + f.imported, 0);
+        } else if (Number.isInteger(Number(v)) && Number(v) >= 0) {
+          x.hitsAuto = false;
+          x.hits = Number(v);
+        } else {
+          toast("Records reported: a whole number.", { kind: "err" });
+          return;
+        }
+        searchEdited();
+      });
+      body = h("div", { class: "slog-edit" },
+        field("Search string", q),
+        h("div", { class: "grid2 fields" }, field("Searched on", d), field("Records reported by the database", n, "Empty: the number of records in the files.")));
+    } else {
+      body = h("pre", { class: "slog-query" }, x.query || h("span", { class: "warn" }, "No search string recorded"));
+    }
+    return h("li", { class: "slog-item" }, head, body, h("div", { class: "slog-files" }, files));
+  });
+  const el = card("Search log", "search", [h("ul", { class: "slog" }, rows)], {
+    sub: "PRISMA 2020 items 6–7 and PRISMA-S",
+    right: btn("Export (Markdown)", exportSearchLog, "sm ghost", { icon: "download" }),
+    bodyStyle: "padding:0",
+  });
+  el.id = "search-log";
+  return el;
+}
+
+function searchEdited() {
+  Core.syncSearchDocs(S.config);
+  recompute();
+  scheduleSave();
+  renderTab();
+}
+
+async function removeSearch(x) {
+  const ok = await modal({
+    title: `Remove ${x.id} from the search log?`,
+    body: h("p", null, `The ${plural(x.files.reduce((a, f) => a + f.imported, 0), "record")} imported with it stay in the “${x.source}” subcollection. Only the log entry (search string, date and hit count) is removed.`),
+    confirmLabel: "Remove", danger: true,
+  });
+  if (!ok) return;
+  S.config.searches = S.config.searches.filter((y) => y !== x);
+  const s = S.config.sources[x.source];
+  if (s && !Core.sourceSearches(S.config, x.source).length) Object.assign(s, { reported: null, date: "", query: "" });
+  searchEdited();
+}
+
+async function exportSearchLog() {
+  const c = S.config;
+  const L = [`# ${c.name}: search log`, ""];
+  for (const x of c.searches) {
+    L.push(`## ${x.id} · ${x.source}`, "", `- Searched on: ${x.date || "not recorded"}`,
+      `- Records reported: ${x.hits == null ? "not recorded" : x.hits}${x.hitsAuto ? " (counted from the imported files)" : ""}`,
+      ...x.files.map((f) => `- File: ${f.name} (${f.imported} records imported${f.at ? ` ${f.at.slice(0, 10)}` : ""})`),
+      "", "```", x.query || "(no search string recorded)", "```", "");
+  }
+  await saveFile(`${c.code}-search-log.md`, "Markdown", "*.md", L.join("\n"));
+}
+
 /** PRISMA 2020 items 6 and 7, per source: hit count, search date and full search string recorded? */
 function searchDocCard(names) {
   const rows = names.filter((n) => n !== Core.UNASSIGNED).sort((a, b) => a.localeCompare(b)).map((name) => {
-    const cfg = S.config.sources[name] || {};
+    const cfg = Core.sourceDoc(S.config, name);
     const parts = [["Hits", cfg.reported != null], ["Date", !!cfg.date], ["Search string", !!(cfg.query || "").trim()]];
     return { name, parts, done: parts.every((x) => x[1]) };
   });

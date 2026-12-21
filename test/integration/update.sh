@@ -27,6 +27,7 @@ build() {
     fs.writeFileSync(file, JSON.stringify(m, null, 2));
   ' "$dir/manifest.json" "$2"
   printf '\n:root { --zp-build: "%s"; }\n' "$1" >> "$dir/content/review.css"
+  for f in "$dir"/locale/*/*.ftl; do printf '\nzprisma-build-probe = %s\n' "$1" >> "$f"; done
   (cd "$dir" && zip -qr -X "$work/$1.xpi" manifest.json bootstrap.js content locale)
 }
 version=$(node -p "require('$plugin/manifest.json').version")
@@ -66,9 +67,11 @@ const checks = [
   ["updated window uses the new stylesheet (no restart)", b && b.build === "new"],
   ["the chrome address changes with the version", a && b && a.url !== b.url],
   ["icons are sized by the stylesheet", b && b.iconWidth > 0 && b.iconWidth <= 24],
+  ["old build menus use the old strings", a && a.ftl === "old"],
+  ["updated menus use the new strings (no restart)", b && b.ftl === "new"],
 ];
 for (const [name, pass] of checks) console.log(pass ? "  ok  " : "  FAIL", name);
-for (const w of r.windows) console.log(`        ${w.plugin}: ${w.url} -> build "${w.build}", icon ${w.iconWidth}px`);
+for (const w of r.windows) console.log(`        ${w.plugin}: ${w.url} -> build "${w.build}", strings "${w.ftl}", icon ${w.iconWidth}px`);
 const failed = checks.filter((c) => !c[1]).length;
 console.log(`Zotero ${r.zoteroVersion}: ${checks.length - failed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

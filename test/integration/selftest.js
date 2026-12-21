@@ -15,7 +15,7 @@ function startup() {
     observe(m) {
       try {
         const s = (m.message || String(m));
-        if (/zotero-prisma[@/]|\[PRISMA\]/.test(s + " " + (m.sourceName || ""))) {
+        if (/zotero-prisma[@/-]|\[PRISMA\]/.test(s + " " + (m.sourceName || ""))) {
           consoleErrors.push(`${m.sourceName || ""}:${m.lineNumber || ""} ${s}`.slice(0, 600));
         }
       } catch (e) {}
@@ -150,14 +150,14 @@ async function run() {
 
   const win = Zotero.getMainWindow();
   const msgs = await win.document.l10n.formatMessages([{ id: "zprisma-menu-tools" }, { id: "zprisma-menu-ft-exclude" }]);
-  ok("FTL strings resolve in main window", msgs.every((x) => x && x.attributes && x.attributes.some((a) => /PRISMA|Full text/.test(a.value))), msgs);
+  ok("FTL strings resolve in main window", msgs.every((x) => x && x.attributes && x.attributes.some((a) => /Literature Review|Full text/.test(a.value))), msgs);
 
   const cols = Zotero.ItemTreeManager.getCustomColumns();
   const col = cols.find((c) => /prisma-status/.test(c.dataKey));
   ok("item tree column registered", !!col, cols.map((c) => c.dataKey));
   if (col) {
     const cell = Zotero.ItemTreeManager.getCustomCellData(I.F, col.dataKey);
-    ok("column cell value", cell === "FT exclude", cell);
+    ok("column cell value: sort rank, colour, label, criteria", /^6\u001fexclude\u001fExcluded FT\u001fEC2\u001fst\u001f/.test(cell), cell);
   }
 
   // collection context menu: build it and look for our item
@@ -462,7 +462,7 @@ async function run() {
   if (addDefaults) {
     addDefaults.click();
     await Zotero.Promise.delay(300);
-    const ids = [...lw.document.querySelectorAll(".crit-id")].map((e) => e.textContent).join(",");
+    const ids = [...lw.document.querySelectorAll(".crit-id:not(.pico-id)")].map((e) => e.textContent).join(",");
     ok("default criteria added as IC1-IC4 and EC1-EC4, no research question", ids === "IC1,IC2,IC3,IC4,EC1,EC2,EC3,EC4", ids);
   }
   lw.document.querySelector('#steps button[data-tab="ta"]').click();
@@ -601,6 +601,184 @@ async function run() {
   ok("'Count them' adds it: identified 9, duplicates 3", /Identified 9 · duplicates 3/.test(mw3.document.getElementById("pipeline").textContent), mw3.document.getElementById("pipeline").textContent);
   mw3.close();
   await Zotero.Promise.delay(300);
+
+  // ---- a review started on an empty collection; searches imported in the window, each with its query
+  const ec = await mkColl("Empty start");
+  const ew = Zotero.PrismaPipeline.openReview(win, libraryID, ec.key);
+  await waitFor(() => ew.document && ew.document.querySelector(".create"), 15000, "create form");
+  const ecText = ew.document.querySelector(".create").textContent;
+  ok("an empty collection is welcomed, not refused", /This collection is empty/.test(ecText), ecText.slice(0, 300));
+  ok("an empty collection defaults to one subcollection per database",
+    /One subcollection per database/.test(ew.document.querySelector(".create .dd").textContent), ew.document.querySelector(".create .dd").textContent);
+  const createBtn = () => [...ew.document.querySelectorAll(".create button")].find((b) => b.textContent === "Confirm and create review");
+  ok("a review cannot be created without a research question", createBtn() && createBtn().disabled);
+  const rq0 = ew.document.querySelector('.create textarea[data-rq="0"]');
+  rq0.value = "Which SPAD sensors are used for robot depth perception?";
+  rq0.dispatchEvent(new ew.Event("input"));
+  ok("writing one enables it", !createBtn().disabled);
+  createBtn().click();
+  await waitFor(() => ew.document.querySelector("#proto-pico"), 15000, "protocol with PICO");
+  const picoP = ew.document.querySelector('#proto-pico textarea[data-pico="p"]');
+  ok("the protocol has PICO fields", !!picoP && ew.document.querySelectorAll("#proto-pico textarea[data-pico]").length === 4);
+  ok("the research question written on creation is in the protocol", ew.document.querySelector('#proto-rqs textarea[data-crit="RQ1"]') && /SPAD sensors/.test(ew.document.querySelector('#proto-rqs textarea[data-crit="RQ1"]').value));
+  picoP.value = "Mobile robots in low light";
+  picoP.dispatchEvent(new ew.Event("input"));
+  picoP.dispatchEvent(new ew.Event("change"));
+  ew.document.querySelector('#steps button[data-tab="sources"]').click();
+  await waitFor(() => [...ew.document.querySelectorAll(".card-head h3")].some((x) => x.textContent === "Import search results"), 8000, "import card");
+  ok("Sources offers the import form", !!ew.document.querySelector(".imp-grid"));
+  const regNote = () => [...ew.document.querySelectorAll(".callout b")].some((b) => /protocol is not registered/.test(b.textContent));
+  ok("an unregistered protocol is pointed out on import", regNote());
+
+  const tmp = PathUtils.join(PathUtils.tempDir, `zprisma-${Date.now()}`);
+  await IOUtils.makeDirectory(tmp);
+  const bib = (keys) => keys.map((k, i) => `@article{${k},\n  title = {SPAD depth imaging study ${k}},\n  author = {Moreau, Lea and Okafor, Jo},\n  journal = {Sensors},\n  year = {${2019 + i}},\n  doi = {10.3000/${k}}\n}\n`).join("\n");
+  const ris = (n) => Array.from({ length: n }, (_, i) => `TY  - JOUR\nTI  - Photon counting lidar paper ${i}\nAU  - Lee, Min\nPY  - 2022\nDO  - 10.4000/w${i}\nER  - \n`).join("\n");
+  const bf1 = PathUtils.join(tmp, "scopus-part1.bib");
+  const bf2 = PathUtils.join(tmp, "wos.ris");
+  const bf3 = PathUtils.join(tmp, "scopus-part2.bib");
+  const bf4 = PathUtils.join(tmp, "notes.txt");
+  await IOUtils.writeUTF8(bf1, bib(["a1", "a2", "a3"]));
+  await IOUtils.writeUTF8(bf2, ris(2));
+  await IOUtils.writeUTF8(bf3, bib(["b1"]));
+  await IOUtils.writeUTF8(bf4, "not a reference file at all");
+  const q1 = 'TITLE-ABS-KEY ( spad AND ( lidar OR "depth sensing" ) )';
+  const r1 = await ew.importSearch({ path: bf1, source: "Scopus", query: q1, date: "2026-12-01", hits: null });
+  ok("a BibTeX file is imported into the database's subcollection", r1 && r1.items.length === 3
+    && ec.getChildCollections(false, false).some((c) => c.name === "Scopus" && c.getChildItems(false, false).length === 3), r1 && r1.items.length);
+  await waitFor(() => /Identified 3/.test(ew.document.getElementById("pipeline").textContent), 8000, "identified 3").catch(() => {});
+  ok("the imported records are identified", /Identified 3/.test(ew.document.getElementById("pipeline").textContent), ew.document.getElementById("pipeline").textContent);
+  const r2 = await ew.importSearch({ path: bf2, source: "Web of Science", query: "TS=(spad AND lidar)", date: "2026-12-02", hits: 5 });
+  ok("a RIS file goes to its own database", r2 && r2.items.length === 2 && ec.getChildCollections(false, false).some((c) => c.name === "Web of Science"));
+  const r3 = await ew.importSearch({ path: bf3, source: "Scopus", searchId: "S1" });
+  ok("a second file of the same search joins its log entry", r3 && r3.search.id === "S1" && r3.search.files.length === 2 && r3.search.hits === 4, r3 && r3.search);
+  let badErr = null;
+  await ew.importSearch({ path: bf4, source: "PubMed", query: "x" }).catch((e) => { badErr = String(e.message || e); });
+  ok("a file Zotero cannot read is refused with a hint", /BibTeX/.test(badErr || ""), badErr);
+  await Zotero.Promise.delay(400);
+  const logItems = [...ew.document.querySelectorAll(".slog-item")];
+  ok("the search log shows each search with its string and files", logItems.length === 2
+    && logItems[0].querySelector(".slog-query").textContent === q1 && logItems[0].querySelectorAll(".file-chip").length === 2, logItems.map((x) => x.textContent));
+  const rowOf = (name) => [...ew.document.querySelectorAll("table.data tbody tr")].find((tr) => tr.querySelector(".source-name") && tr.querySelector(".source-name").textContent === name);
+  const wosRow = rowOf("Web of Science");
+  ok("the sources table takes hits and date from the log (read-only there)", wosRow && wosRow.querySelector("input.input-num").value === "5" && wosRow.querySelector("input.input-num").disabled
+    && wosRow.querySelector("input.input-date").value === "2026-12-02", wosRow && wosRow.textContent);
+  ew.close();
+  await Zotero.Promise.delay(400);
+  const ecSaved = (await A.findReview(libraryID, ec.key)).review;
+  ok("PICO and the search log are saved in the review note", ecSaved && ecSaved.config.protocol.pico.p === "Mobile robots in low light"
+    && ecSaved.config.searches.length === 2 && ecSaved.config.sources.Scopus.query === q1 && ecSaved.config.sources.Scopus.reported === 4
+    && /<h3>Searches<\/h3>/.test(ecSaved.note.getNote()), ecSaved && { searches: ecSaved.config.searches, sources: ecSaved.config.sources });
+  ok("the review note keeps the imported files and the file names", ecSaved && ecSaved.config.searches[0].files.map((f) => f.name).join() === "scopus-part1.bib,scopus-part2.bib");
+
+  // a collection that already has one subcollection per database: its sources are proposed for checking
+  const ex = await mkColl("Existing searches");
+  const exSco = await mkColl("Scopus export", ex.id);
+  const exCit = await mkColl("Citation searching", ex.id);
+  const mkIn = async (title, coll, catalog) => {
+    const it = new Zotero.Item("journalArticle");
+    it.libraryID = libraryID;
+    it.setField("title", title);
+    if (catalog) it.setField("libraryCatalog", catalog);
+    it.setCollections([coll.id]);
+    await it.saveTx();
+    return it;
+  };
+  await mkIn("Existing one", exSco, "Scopus");
+  await mkIn("Existing two", exSco, "Scopus");
+  await mkIn("Snowballed paper", exCit, null);
+  await mkIn("A loose record", ex, null);
+  const xw = Zotero.PrismaPipeline.openReview(win, libraryID, ex.key);
+  await waitFor(() => xw.document && xw.document.querySelector(".create .src-confirm"), 15000, "proposed sources");
+  const xcards = [...xw.document.querySelectorAll(".src-confirm")];
+  const xcardOf = (n) => xcards.find((c) => c.querySelector(".src-name") && c.querySelector(".src-name").textContent === n);
+  ok("each subcollection is proposed as a source with its record count", xcards.length === 2 && /2 records/.test(xcardOf("Scopus export").textContent) && /1 record/.test(xcardOf("Citation searching").textContent), xcards.map((c) => c.textContent));
+  ok("the records' Library Catalog is shown as a hint", /Library Catalog: Scopus/.test(xcardOf("Scopus export").textContent), xcardOf("Scopus export").textContent);
+  ok("the source type is guessed (citation searching)", /Citation searching/.test(xcardOf("Citation searching").querySelector(".dd").textContent), xcardOf("Citation searching").querySelector(".dd").textContent);
+  ok("records outside every subcollection are pointed out", [...xw.document.querySelectorAll(".create .callout b")].some((b) => /1 record directly in/.test(b.textContent)));
+  const xsetIn = (el, v) => { el.value = v; el.dispatchEvent(new xw.Event("input")); };
+  xsetIn(xcardOf("Scopus export").querySelector("textarea"), "TITLE-ABS-KEY(spad)");
+  xsetIn(xcardOf("Scopus export").querySelector("input.input-num"), "2");
+  [...xcardOf("Scopus export").querySelectorAll("button.linkish")][0].click();
+  xsetIn(xw.document.querySelector('.create textarea[data-rq="0"]'), "Does it find existing searches?");
+  [...xw.document.querySelectorAll(".create button")].find((b) => b.textContent === "Confirm and create review").click();
+  await waitFor(() => xw.document.querySelector("#proto-rqs"), 15000, "created from existing");
+  xw.close();
+  await Zotero.Promise.delay(400);
+  const exsSaved = (await A.findReview(libraryID, ex.key)).review.config;
+  const xtoday = new Date().toISOString().slice(0, 10);
+  ok("the checked sources are saved with the review", exsSaved.sources["Scopus export"] && exsSaved.sources["Scopus export"].query === "TITLE-ABS-KEY(spad)"
+    && exsSaved.sources["Scopus export"].reported === 2 && exsSaved.sources["Scopus export"].date === xtoday && exsSaved.sources["Citation searching"].type === "citation"
+    && exsSaved.protocol.rqs.length === 1 && exsSaved.sourceMode === "subcollection", { sources: exsSaved.sources, rqs: exsSaved.protocol.rqs });
+
+  // a review that treated the whole collection as one search switches to subcollections on import
+  const sc = await mkColl("One search start");
+  const loose = new Zotero.Item("journalArticle");
+  loose.libraryID = libraryID;
+  loose.setField("title", "A record already in the collection");
+  loose.setCollections([sc.id]);
+  await loose.saveTx();
+  const scCfg = Core.normalizeConfig(Object.assign(Core.defaultConfig({ name: "One search", code: "os", collectionKey: sc.key }), { sourceMode: "single", singleSource: "IEEE Xplore" }));
+  scCfg.sources["IEEE Xplore"] = { type: "database", reported: 1, date: "2026-11-01", query: "spad" };
+  scCfg.protocol.rqs = [{ id: "RQ1", text: "q" }];
+  scCfg.protocol.registeredAt = new Date().toISOString();
+  await A.saveReview(libraryID, scCfg, null, null);
+  const sw = Zotero.PrismaPipeline.openReview(win, libraryID, sc.key);
+  await waitFor(() => sw.document && sw.document.querySelector("#steps .step") && /Identified 1/.test(sw.document.getElementById("pipeline").textContent), 15000, "one-search review");
+  sw.document.querySelector('#steps button[data-tab="sources"]').click();
+  await waitFor(() => sw.document.querySelector(".imp-grid"), 8000, "import form (registered)");
+  ok("a registered protocol is not reported as unregistered", ![...sw.document.querySelectorAll(".callout b")].some((b) => /protocol is not registered/.test(b.textContent)));
+  const pending = sw.importSearch({ path: bf2, source: "Web of Science", query: "TS=(spad)", date: "2026-12-03", hits: null });
+  await waitFor(() => sw.document.querySelector(".modal"), 5000, "switch modal");
+  ok("switching to subcollections asks first", /Switch to one subcollection per database/.test(sw.document.querySelector(".modal").textContent));
+  sw.document.querySelector(".modal .btn.primary").click();
+  await pending;
+  await waitFor(() => /Identified 3/.test(sw.document.getElementById("pipeline").textContent), 8000, "identified 3 after switch").catch(() => {});
+  const subs = Object.fromEntries(sc.getChildCollections(false, false).map((c) => [c.name, c.getChildItems(false, false).length]));
+  ok("the loose record moves to a subcollection named after the one search", subs["IEEE Xplore"] === 1 && subs["Web of Science"] === 2 && !sc.getChildItems(false, false).some((it) => it.isRegularItem()), subs);
+  ok("both sources are counted after the switch", /Identified 3/.test(sw.document.getElementById("pipeline").textContent), sw.document.getElementById("pipeline").textContent);
+  sw.close();
+  await Zotero.Promise.delay(300);
+  const scSaved = (await A.findReview(libraryID, sc.key)).review.config;
+  ok("the typed search details of the one search are kept", scSaved.sourceMode === "subcollection" && scSaved.sources["IEEE Xplore"].query === "spad", scSaved.sources);
+
+  // ---- the PRISMA column in Zotero's item list: colour, label and cited criteria
+  const pcol = Zotero.ItemTreeManager.getCustomColumns().find((c) => c.pluginID === "zotero-prisma@n0t1cs.github.io");
+  ok("the PRISMA column is registered", !!pcol);
+  if (pcol) {
+    // the column shows the review of the collection in view
+    Zotero.PrismaPipeline.invalidate(libraryID);
+    await win.ZoteroPane.collectionsView.selectCollection(root.id);
+    await Zotero.Promise.delay(600);
+    const cellFor = (item) => pcol.renderCell(0, pcol.dataProvider(item, pcol.dataKey), { className: "test" }, false, win.document);
+    const inc = cellFor(I.A); // st: ft include IC1,IC2
+    const badge = inc.firstElementChild;
+    ok("an included record: green badge and its criteria", badge && /Included/.test(badge.textContent) && /22, 163, 74/.test(badge.style.background)
+      && inc.children[1] && inc.children[1].textContent === "IC1 IC2", inc.outerHTML);
+    const exc = cellFor(I.F); // st: ft exclude EC2
+    ok("an excluded record: red badge and its criterion", /220, 38, 38/.test(exc.firstElementChild.style.background) && exc.children[1].textContent === "EC2", exc.outerHTML);
+    await A.applyFields([I.G.id], "st", { ta: "maybe", "ta-reason": null });
+    ok("a maybe: yellow badge", /234, 179, 8/.test(cellFor(I.G).firstElementChild.style.background), cellFor(I.G).outerHTML);
+    await A.applyFields([I.G.id], "st", { ta: null, "ta-reason": null, label: ["Indoor"] });
+    const und = cellFor(I.G);
+    ok("an undecided record of the review: no colour", und.firstElementChild && /Undecided/.test(und.textContent) && !und.firstElementChild.style.background, und.outerHTML);
+    ok("with a review in view, a record with no decision in it: undecided", /Undecided/.test(cellFor(loose).textContent), cellFor(loose).outerHTML);
+    // the review list is cached per library; a cold cache fills in the background, then the tooltip has the texts
+    cellFor(I.A);
+    await Zotero.Promise.delay(800);
+    const inc2 = cellFor(I.A);
+    ok("the tooltip spells out each criterion", /IC2: Relevant outcome/.test(inc2.title), inc2.title);
+    await win.ZoteroPane.collectionsView.selectCollection(ec.id);
+    await Zotero.Promise.delay(600);
+    ok("in another review's collection, that review's decision is shown, not this one's", /Undecided/.test(cellFor(I.A).textContent) && !cellFor(I.A).firstElementChild.style.background, cellFor(I.A).outerHTML);
+    await win.ZoteroPane.collectionsView.selectLibrary(libraryID);
+    await Zotero.Promise.delay(600);
+    ok("in the library, with no review in view: an untagged item is empty, a tagged one shows its review", cellFor(loose).childElementCount === 0 && /Included/.test(cellFor(I.A).textContent), [cellFor(loose).outerHTML, cellFor(I.A).textContent]);
+    const view = win.ZoteroPane.itemsView;
+    const shown = view && view._getColumns ? view._getColumns().find((c) => c.dataKey === pcol.dataKey) : null;
+    ok("the column is shown by default in a collection", shown && !shown.hidden, shown && { hidden: shown.hidden });
+  }
+  await IOUtils.remove(tmp, { recursive: true }).catch(() => {});
 
   R.consoleErrors = consoleErrors;
   R.passed = R.checks.filter((c) => c.pass).length;

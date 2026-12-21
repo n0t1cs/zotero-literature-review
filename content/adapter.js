@@ -345,6 +345,95 @@
       return keys;
     }
 
+    /**
+     * What a collection already holds, to propose its sources when a review is started on it: the
+     * records directly in it (loose), and per subcollection (with its own subcollections) the number of
+     * records, the most common "Library Catalog" value and the day the first record was added.
+     */
+    async function describeCollection(libraryID, collectionKey) {
+      const root = getCollection(libraryID, collectionKey);
+      const regular = (coll) => coll.getChildItems(false, false).filter((it) => it.isRegularItem() && !it.deleted);
+      const subs = [];
+      for (const child of root.getChildCollections(false, false)) {
+        const items = new Map();
+        const walk = (c) => {
+          for (const it of regular(c)) items.set(it.id, it);
+          for (const cc of c.getChildCollections(false, false)) walk(cc);
+        };
+        walk(child);
+        const list = [...items.values()];
+        if (list.length && Zotero.Items.loadDataTypes) await Zotero.Items.loadDataTypes(list, ["primaryData", "itemData"]);
+        const catalogs = new Map();
+        let first = null;
+        for (const it of list) {
+          const cat = field(it, "libraryCatalog").trim();
+          if (cat) catalogs.set(cat, (catalogs.get(cat) || 0) + 1);
+          const added = String(it.dateAdded || "").slice(0, 10);
+          if (added && (!first || added < first)) first = added;
+        }
+        const top = [...catalogs.entries()].sort((a, b) => b[1] - a[1])[0] || null;
+        subs.push({ name: child.name, n: list.length, catalog: top ? { value: top[0], n: top[1] } : null, firstAdded: first });
+      }
+      subs.sort((a, b) => a.name.localeCompare(b.name));
+      return { loose: regular(root).length, subcollections: subs };
+    }
+
+    // ------------------------------------------------------------ importing search results
+
+    /** The subcollection named `name` directly under the review collection; created if missing. */
+    async function ensureSubcollection(libraryID, parentKey, name) {
+      const parent = getCollection(libraryID, parentKey);
+      const hit = parent.getChildCollections(false, false).find((c) => c.name === name);
+      if (hit) return hit;
+      const c = new Zotero.Collection();
+      c.libraryID = libraryID;
+      c.name = name;
+      c.parentID = parent.id;
+      await c.saveTx();
+      return c;
+    }
+
+    /**
+     * Import a file (BibTeX, RIS, … any format Zotero reads) into a collection with Zotero's own
+     * importer, as File → Import does. Returns the new regular items and the format used.
+     */
+    async function importFile(libraryID, collectionID, path) {
+      const translation = new Zotero.Translate.Import();
+      translation.setLocation(Zotero.File.pathToFile(path));
+      const translators = await translation.getTranslators();
+      if (!translators.length) {
+        throw new Error("Zotero cannot read this file. Export the results as BibTeX (.bib) or RIS (.ris) and try again.");
+      }
+      translation.setTranslator(translators[0]);
+      const notifierQueue = new Zotero.Notifier.Queue();
+      try {
+        await translation.translate({ libraryID, collections: [collectionID], linkFiles: false, saveOptions: { notifierQueue } });
+      } finally {
+        await Zotero.Notifier.commit(notifierQueue);
+      }
+      return { items: translation.newItems.filter((it) => it.isRegularItem()), format: translators[0].label };
+    }
+
+    /**
+     * Move the items sitting directly in the review collection into a subcollection `name` (used when a
+     * review that treated the whole collection as one search switches to one subcollection per database).
+     * Returns the number moved.
+     */
+    async function moveLooseItems(libraryID, collectionKey, name) {
+      const parent = getCollection(libraryID, collectionKey);
+      const loose = parent.getChildItems(false, false).filter((it) => it.isRegularItem());
+      if (!loose.length) return 0;
+      const target = await ensureSubcollection(libraryID, collectionKey, name);
+      await Zotero.DB.executeTransaction(async () => {
+        for (const it of loose) {
+          it.addToCollection(target.id);
+          it.removeFromCollection(parent.id);
+          await it.save();
+        }
+      });
+      return loose.length;
+    }
+
     // ------------------------------------------------------------ files / UI helpers
 
     async function bestAttachment(itemID) {
@@ -356,6 +445,7 @@
       getLibrary, getCollection, scopeLabel, collectScope, loadRecords, refreshRecord,
       applyFields, clearAll, findReviews, findReview, saveReview, ancestry, bestAttachment,
       resolveMerged, zoteroDuplicateSets, mergeRecords, openZoteroDuplicates,
+      ensureSubcollection, importFile, moveLooseItems, describeCollection,
     };
   };
 })(typeof globalThis !== "undefined" ? globalThis : this);

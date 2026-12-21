@@ -1,13 +1,17 @@
-# PRISMA Review Pipeline for Zotero 10
+# Literature Review for Zotero 10
 
-[![CI](https://github.com/n0t1cs/zotero-prisma/actions/workflows/ci.yml/badge.svg)](https://github.com/n0t1cs/zotero-prisma/actions/workflows/ci.yml)
+[![CI](https://github.com/n0t1cs/zotero-literature-review/actions/workflows/ci.yml/badge.svg)](https://github.com/n0t1cs/zotero-literature-review/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
-Runs a PRISMA 2020 systematic-review pipeline on a Zotero **collection** or a whole **library**:
+Runs a systematic literature review on a Zotero **collection** or a whole **library**, following the PRISMA 2020 reporting guideline:
 
-registered protocol (research questions, inclusion/exclusion criteria) → identification (counts per source) → deduplication → title/abstract screening → full-text retrieval and eligibility → data extraction → PRISMA 2020 flow diagram (SVG/PNG), analysis charts and exports. Every include and exclude cites the protocol criteria.
+registered protocol (PICO, research questions, inclusion/exclusion criteria) → search import per database, each with its search string → deduplication → title/abstract screening → full-text retrieval and eligibility → data extraction → PRISMA 2020 flow diagram (SVG/PNG), analysis charts and exports. Every include and exclude cites the protocol criteria, and Zotero's item list shows each paper's decision in colour.
 
-Tested against Zotero 10.0.11: 25 unit tests, an 86-check integration test that runs inside a real, headless Zotero, and an update-without-restart test.
+Start from an **empty collection** and import each database's export in the review window, or start from a collection that already holds your searches: its subcollections are proposed as sources for you to check.
+
+Tested against Zotero 10.0.11: 30 unit tests, a 123-check integration test that runs inside a real, headless Zotero, and an update-without-restart test.
+
+*Formerly "PRISMA Review Pipeline" (`n0t1cs/zotero-prisma`). Installed copies update to the new name by themselves; reviews and their `prisma:` tags are unchanged.*
 
 ![Title/abstract screening: filters, record list, and the record with the criteria it cites](docs/screenshots/3-ta-screening.png)
 
@@ -20,21 +24,29 @@ The review window opens maximized. Every step uses the full width: the main colu
 | ![Full text filtered by a label; the record shows which research questions it answers and its labels](docs/screenshots/6-labels.png) | ![Deduplication: groups found by Zotero's duplicate detection, ready to merge](docs/screenshots/7-dedup.png) |
 | ![Data extraction: the form for one included report, beside its abstract](docs/screenshots/8-extraction.png) | ![Report analysis: included reports per year, per source and per extraction answer](docs/screenshots/9-analysis.png) |
 
+| ![Starting a review on a collection that already holds the searches: each subcollection is proposed as a source to check, with the research questions](docs/screenshots/10-new-review.png) | ![PICO: the starting points of the question, registered with the protocol](docs/screenshots/11-pico.png) |
+| ![Sources: import a database's export with its search string; the search log lists every search and file](docs/screenshots/12-import.png) | ![Zotero's item list: the Review column shows each paper's decision in colour with the criteria it cites](docs/screenshots/13-column.png) |
+
 <sub>Screenshots use fictional demo records.</sub>
 
 ## Install
 
-1. Download `zotero-prisma-<version>.xpi` from the [latest release](https://github.com/n0t1cs/zotero-prisma/releases/latest).
+1. Download `zotero-literature-review-<version>.xpi` from the [latest release](https://github.com/n0t1cs/zotero-literature-review/releases/latest).
 2. Zotero → Tools → Plugins → gear icon → *Install Plugin From File…* → pick the `.xpi`.
 
 Zotero then updates the plugin by itself when a new release is published. The plugin is limited to Zotero 10.0.x (`strict_max_version` in `manifest.json`); a new Zotero major version needs a plugin release that raises it.
 
-To build from source instead: `./build.sh` → `build/zotero-prisma-<version>.xpi` (needs Node.js and `zip`).
+To build from source instead: `./build.sh` → `build/zotero-literature-review-<version>.xpi` (needs Node.js and `zip`).
 
-## Recommended library layout
+## Starting a review
+
+- **From nothing**: *Tools → New Literature Review…* (or right-click a collection → *New Literature Review…*) creates an empty collection and opens the review window. Write the research questions, then the protocol (PICO, criteria) and register it. On the **Sources** step, import each database's export (BibTeX, RIS or any format Zotero reads): pick the database, paste the exact search string, give the search date and, optionally, the number of records the database reported. The records go into a subcollection named after the database, and the search goes into the **search log** with the file name. Databases cap exports (Scopus 2,000 or 20,000 records, Web of Science 1,000): import every file of one search into the same log entry.
+- **From a collection that already holds your searches**: right-click it → *Open Literature Review…*. Each subcollection is proposed as a source, with its number of records, the most common "Library Catalog" value of its records and the day they were added to Zotero. Check each one's type, and add its search date, reported count and search string before confirming. A research question is required before the review is created.
+
+## Library layout
 
 ```
-My Review/              ← right-click → "Open PRISMA Review…"
+My Review/              ← right-click → "Open Literature Review…"
 ├── PubMed/             ← import the PubMed export here
 ├── Scopus/             ← import the Scopus export here
 ├── ClinicalTrials.gov/ ← set type "register" in Sources
@@ -47,8 +59,8 @@ Each direct subcollection is one **source**, and its name is the source name. De
 
 | Step | What you do |
 |---|---|
-| 1 · Protocol | Objective, research questions (RQ1…), inclusion criteria (IC1…), exclusion criteria (EC1…), optional external registry ID. **Register protocol** stamps the date and unlocks screening. After that, changes go through **Amend protocol…**: a required reason, a dated entry and a list of changed IDs. Criteria cited by decisions can be reworded but not removed |
-| 2 · Sources | How sources are attributed; per source: type (database / register / website / organisation / citation / other), "reported by search" count, search date, search string |
+| 1 · Protocol | Objective, PICO (population, intervention, comparison, outcomes; optional), research questions (RQ1…), inclusion criteria (IC1…), exclusion criteria (EC1…), optional external registry ID. **Register protocol** stamps the date and unlocks screening. After that, changes go through **Amend protocol…**: a required reason, a dated entry and a list of changed IDs. Criteria cited by decisions can be reworded but not removed |
+| 2 · Sources | **Import search results** (file, database, search string, date, reported count) into one subcollection per database; the **search log** keeps every search and file (correct or remove an entry, export it as Markdown). Per source: type (database / register / website / organisation / citation / other), "reported by search" count, search date, search string (taken from the search log once a source has logged searches) |
 | 3 · Deduplication | *Find duplicates* (Zotero's own detection plus same DOI/PMID) → pick the record to keep → *Merge* (Zotero's own merge). Or merge in Zotero's *Duplicate Items* and reload: merges count either way. *Not duplicates* hides a false match for good |
 | 4 · Title/abstract | Locked until the protocol is registered. Three panes: filters (decision, criterion, source, keywords) · list · record. `I` / `E` (or `R`) open the criteria picker; `1–9` tick criteria, `Enter` confirms. `M` maybe, `U` undecided, `J`/`K` next/previous, `Ctrl+Z` undo |
 | 5 · Full text | Same, plus not retrieved (`N`), `O` opens the PDF in a separate reader window, *Find available PDFs*, and a *Study ID* that links several reports to one study |
@@ -58,9 +70,9 @@ Each direct subcollection is one **source**, and its name is the source name. De
 
 Other entry points:
 
-- **Item context menu → PRISMA**: bulk decisions on the selected items, for the review that covers the current collection. It also works from a source subcollection.
-- **Tools → PRISMA Review for Selected Collection…**
-- **Item tree column "PRISMA"**: right-click the column header to enable it. It shows `TA include`, `FT exclude`, `duplicate`, …
+- **Item context menu → Literature Review**: bulk decisions on the selected items, for the review that covers the current collection. It also works from a source subcollection.
+- **Tools → New Literature Review…** and **Tools → Literature Review for Selected Collection…**
+- **Item list column "Review"**, shown by default: each paper's latest decision in colour (green included, red excluded, yellow maybe, grey not retrieved or removed, no colour undecided) followed by the criteria it cites (`IC1 IC3`, `EC2`); hover for the criteria in full. In a review's collection it shows that review's decisions, including undecided records; elsewhere, the first review the item belongs to. Sorting the column puts included papers first. Hide or show it from the column header's right-click menu.
 
 `Ctrl+1…7` switches steps; `?` lists the shortcuts; `F5` reloads from Zotero.
 
@@ -71,7 +83,8 @@ The item context menu asks for the criterion (one, from a list) for include/excl
 | What | Where | Why |
 |---|---|---|
 | Per-item decisions | Tags `prisma:<code>:<field>` | They sync, you can filter on them in the tag selector and saved searches, they survive uninstalling the plugin, and one item can sit in several reviews |
-| Review config | A standalone note in the review collection (JSON block under `PRISMA-REVIEW-CONFIG v1`) plus a readable summary | It syncs with the library; don't edit the JSON block by hand |
+| Review config | A standalone note in the review collection (JSON block under `PRISMA-REVIEW-CONFIG v1`) plus a readable summary: protocol with PICO, searches, flow | It syncs with the library; don't edit the JSON block by hand |
+| Search log | The same review note: per search, the database, search string, date, reported count and the files imported | PRISMA 2020 items 6–7 and PRISMA-S. Removing an entry leaves the imported records in Zotero |
 | Data extraction form and values | The same review note: the fields, then the values per item key and a "done" date | Kept with the review. Deleting a field deletes its values (the window asks first); a field's type is fixed once a report has a value |
 
 Tag fields: `dup`, `auto` (removed by automation tools), `removed` (removed for other reasons), `ta=include|exclude|maybe`, `ta-reason=IC1,IC3`, `ft=include|exclude|maybe|not-retrieved`, `ft-reason=EC2`, `study=…`, `src=…` (overrides an item's source), `rq=RQ1` and `label=…` (several per item allowed).
@@ -98,6 +111,8 @@ Editing tags by hand is supported, and the open review window picks the change u
 - **No "previous studies" column**: the template for updated reviews is not supported.
 - **Deduplication uses Zotero's own detection** (DOI, ISBN, or a normalised title with years within one and a shared author) plus the same DOI or PMID. A title with a typo in a word is still missed. Records with different DOIs are never grouped on title alone (preprint vs. published version). Zotero cannot merge items of different types (a book and an article); those can only be tagged as duplicates.
 - The screening list is not virtualised. It renders 500 rows at a time with "Show more". This was not benchmarked on libraries with more than 10k records.
+- **Import does not deduplicate**: records found by two databases arrive twice; use the Deduplication step afterwards. Import is not offered for library-wide reviews or for reviews that read sources from the "Library Catalog" field.
+- **Proposed sources are a starting point**: the "added to Zotero" date is offered as the search date only on request, because the search may have been run earlier.
 - English UI only. The Fluent file is used only for menu labels; window strings are hard-coded.
 - No native `<select>`/date popups: in Zotero's non-browser windows they open without a themed surface, so every dropdown, menu and dialog in the review window is drawn by `content/ui.js`.
 - The PNG is rasterised at 2×. For publication, use the SVG.

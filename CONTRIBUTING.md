@@ -41,6 +41,8 @@ Rules for UI changes:
 - No native `<select>`, date input or other native popup: in Zotero windows they open without a themed background. Use `dropdown`, `menuButton` and `modal` from `content/ui.js`. The integration test checks this.
 - Check both the dark and the light theme.
 
+Names: the plugin is called **Literature Review** (repository `zotero-literature-review`), but internal names keep `prisma`: the plugin ID `zotero-prisma@n0t1cs.github.io`, the decision tags `prisma:<code>:…`, the review-note marker `PRISMA-REVIEW-CONFIG v1`, the chrome package, the Fluent IDs and file. Don't rename them: a new plugin ID stops automatic updates of installed copies, and new tags or a new marker hide existing reviews. Never create a new repository named `zotero-prisma`: copies installed before 1.1.0 fetch `update.json` through GitHub's redirect from that old name.
+
 ## Releases
 
 1. Bump `version` in `manifest.json` and `CITATION.cff`, add the version to `update.json` (its `update_link` must point at the new tag) and to `CHANGELOG.md` (with the release date), then commit.
