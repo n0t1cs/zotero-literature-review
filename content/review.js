@@ -19,6 +19,13 @@ const STEPS = [
   { id: "report", label: "PRISMA report" },
 ];
 
+/** A step's name for this review's type: "Data charting" in a scoping review, "Classification" in a mapping study. */
+function stepLabel(id) {
+  const t = S.config ? Core.reviewType(S.config) : null;
+  if (t && t.steps[id]) return t.steps[id];
+  return STEPS.find((x) => x.id === id).label;
+}
+
 const newView = () => ({
   filter: "undecided", reason: null, keyword: null, source: null, tag: null, query: "", sort: "title",
   current: null, order: [], limit: 500, autoAdvance: true, picker: null,
@@ -162,7 +169,7 @@ async function init() {
   S.editable = A.getLibrary(S.libraryID).editable;
   $("review-scope").textContent = A.scopeLabel(S.libraryID, S.collectionKey);
   append($("top-buttons"),
-    menuButton(h("button", { type: "button", class: "btn ghost sm guide-btn", title: "Official PRISMA documents" }, icon("book"), "PRISMA guidance", icon("chevron", "dd-chev")),
+    menuButton(h("button", { type: "button", class: "btn ghost sm guide-btn", title: "Official guidelines and method papers" }, icon("book"), "Guidance", icon("chevron", "dd-chev")),
       guidanceMenuItems, { align: "end" }),
     iconBtn("keyboard", "Keyboard shortcuts (?)", showShortcuts),
     iconBtn("refresh", "Reload items and tags from Zotero (F5)", () => reload().catch(fail), { cls: "reload" }));
@@ -192,7 +199,7 @@ async function init() {
 
 /** Where to land when the window opens: the first step that still needs work. */
 function firstOpenStep() {
-  if (!Core.isRegistered(S.config)) return "protocol";
+  if (!Core.screeningOpen(S.config)) return "protocol";
   const m = S.flow.main;
   const o = S.flow.other;
   if (m.taUndecided + m.taMaybe > 0) return "ta";
@@ -221,9 +228,91 @@ async function renderCreate() {
   // An empty collection: the searches are imported in the review window, one subcollection each.
   let mode = coll ? (subs.length || empty ? "subcollection" : "single") : "libraryCatalog";
 
-  const name = h("input", { type: "text", value: `${scopeName} systematic review` });
+  // ---- review type and question framework: the method, chosen first
+  let type = "systematic";
+  let framework = Core.REVIEW_TYPES[type].framework;
+  let frameworkTouched = false;
+  let nameTouched = false;
+  const elements = {};
+  const defaultName = () => `${scopeName} ${Core.REVIEW_TYPES[type].short.toLowerCase()}`;
+  const name = h("input", { type: "text", value: defaultName() });
+  name.addEventListener("input", () => { nameTouched = true; });
   const code = h("input", { type: "text", value: Core.slugCode(scopeName), style: "width:220px" });
   const err = h("div", { class: "err small" });
+
+  const typeGrid = h("div", { class: "type-grid", role: "radiogroup", "aria-label": "Review type" });
+  const typeBlurb = h("p", { class: "hint type-note" });
+  const paintTypes = () => {
+    clear(typeGrid);
+    for (const id of TYPE_ORDER) {
+      const t = Core.REVIEW_TYPES[id];
+      const on = id === type;
+      const b = h("button", {
+        type: "button", class: "type-card", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", dataset: { type: id },
+        onclick: () => setType(id),
+      },
+      h("span", { class: "tc-title" }, on ? icon("check") : null, t.label),
+      h("span", { class: "tc-guide" }, t.guideline),
+      h("span", { class: "tc-blurb" }, t.blurb),
+      h("span", { class: "tc-lock" }, icon(t.registration ? "lock" : "minus"), t.registration ? "Protocol registered before screening" : "Registration optional"));
+      b.addEventListener("keydown", (e) => {
+        const i = TYPE_ORDER.indexOf(type);
+        const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+        if (!step) return;
+        e.preventDefault();
+        setType(TYPE_ORDER[(i + step + TYPE_ORDER.length) % TYPE_ORDER.length]);
+        typeGrid.querySelector(`[data-type="${type}"]`).focus();
+      });
+      typeGrid.append(b);
+    }
+    const t = Core.REVIEW_TYPES[type];
+    typeBlurb.textContent = `Starts with the default criteria${Core.DEFAULT_FIELDS_BY_TYPE[type].length ? ` and ${t.steps.extract.toLowerCase()} fields` : ""} of a ${t.short.toLowerCase()}; you adapt them in the protocol. The type can be changed until the protocol is registered.`;
+  };
+
+  const fwWrap = h("div");
+  const fwHint = h("div", { class: "hint" });
+  const fwDD = dropdown({ value: framework, cls: "full", options: frameworkOptions(), onChange: (v) => { framework = v; frameworkTouched = true; paintFramework(); } });
+  const paintFramework = () => {
+    clear(fwWrap);
+    const fields = Core.frameworkFields(framework);
+    fwHint.textContent = fields.length ? Core.FRAMEWORKS[framework].sub : "The research questions alone define the review.";
+    if (fields.length) {
+      append(fwWrap, h("div", { class: "crit-list", style: "margin-top:10px" }, elementRows(fields, elements, true, (key, value) => { elements[key] = value; })));
+    }
+    const ref = frameworkRef(framework);
+    if (ref) append(fwWrap, h("div", { class: "guidance-links", style: "margin-top:8px" }, ref));
+    autosizeAll(fwWrap);
+  };
+
+  const flowWrap = h("div", { class: "flow-preview" });
+  const paintFlow = () => {
+    clear(flowWrap);
+    const t = Core.REVIEW_TYPES[type];
+    const names = ["Protocol", "Sources", "Deduplication", "Title/abstract", "Full text", t.steps.extract, t.steps.report];
+    names.forEach((n, i) => {
+      append(flowWrap, pill(n, i ? "" : "acc"));
+      if (i < names.length - 1) append(flowWrap, icon("right"));
+    });
+  };
+
+  const setType = (id) => {
+    if (id === type) return;
+    type = id;
+    if (!frameworkTouched) {
+      framework = Core.REVIEW_TYPES[type].framework;
+      rebuildFwDD();
+      paintFramework();
+    }
+    if (!nameTouched) name.value = defaultName();
+    paintTypes();
+    paintFlow();
+  };
+  let fwCurrent = fwDD;
+  const rebuildFwDD = () => {
+    const dd = dropdown({ value: framework, cls: "full", options: frameworkOptions(), onChange: (v) => { framework = v; frameworkTouched = true; paintFramework(); } });
+    fwCurrent.replaceWith(dd);
+    fwCurrent = dd;
+  };
 
   // ---- research questions: required before anything else
   const rqs = [""];
@@ -283,7 +372,7 @@ async function renderCreate() {
     clear(srcWrap);
     if (mode === "subcollection" && rows.length) {
       append(srcWrap,
-        h("p", { class: "hint", style: "margin:0 0 10px" }, `Each subcollection of “${scopeName}” is one source. Check what was found and add what PRISMA asks for each search (items 6–7); you can complete it later in Sources.`),
+        h("p", { class: "hint", style: "margin:0 0 10px" }, `Each subcollection of “${scopeName}” is one source. Check what was found and add what the guidelines ask for each search (date, records found, search string); you can complete it later in Sources.`),
         rows.map((r) => sourceRow(r, false)),
         found.loose ? callout("warn", "warn", `${plural(found.loose, "record")} directly in “${scopeName}”`,
           "They are in no subcollection, so they have no source. Move them into the subcollection of the database they came from.") : null);
@@ -305,6 +394,7 @@ async function renderCreate() {
     value: mode, cls: "full", options: sourceModeOptions(S.collectionKey),
     onChange: (v) => { mode = v; paintSources(); check(); },
   });
+  modeDD.id = "create-mode";
 
   const problem = () => {
     if (!rqs.some((x) => x.trim())) return "Write at least one research question.";
@@ -331,7 +421,10 @@ async function renderCreate() {
       err.textContent = `Code “${c}” is already used by another review in this library.`;
       return;
     }
-    const config = Core.normalizeConfig(Core.defaultConfig({ name: name.value.trim(), code: c, collectionKey: S.collectionKey }));
+    const config = Core.normalizeConfig(Core.defaultConfig({ name: name.value.trim(), code: c, collectionKey: S.collectionKey, reviewType: type }));
+    Core.setFramework(config.protocol, framework);
+    for (const f of Core.frameworkFields(framework)) config.protocol.elements[f.key] = (elements[f.key] || "").replace(/\s+/g, " ").trim();
+    config.protocol.pico = Core.picoMirror(config.protocol);
     config.sourceMode = mode;
     config.protocol.rqs = rqs.map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean).map((text, i) => ({ id: `RQ${i + 1}`, text }));
     config.protocol.seq.RQ = config.protocol.rqs.length;
@@ -350,7 +443,9 @@ async function renderCreate() {
     for (const b of document.querySelectorAll("#top-buttons .reload")) b.hidden = false;
     await reload(false);
     switchTab("protocol");
-    toast("Review created. Next: PICO and the eligibility criteria, then register the protocol.");
+    toast(Core.REVIEW_TYPES[type].registration
+      ? "Review created. Next: adapt the eligibility criteria, then register the protocol."
+      : "Review created. Adapt the eligibility criteria; screening is already open.");
   }, "primary", { disabled: !S.editable, busy: true });
   const check = () => {
     const p = problem();
@@ -358,17 +453,18 @@ async function renderCreate() {
     create.title = p || "";
   };
 
-  const arrow = () => icon("right");
   const main = clear($("main"));
   append(main, h("div", { class: "create" }, card(null, null, [
     h("h2", null, "Start a literature review"),
     h("p", { class: "muted" },
-      "Runs the PRISMA 2020 pipeline on ", h("b", null, scopeName),
-      ". The review’s settings and protocol live in a note inside this ", S.collectionKey ? "collection" : "library",
+      "Sets up a review of ", h("b", null, scopeName),
+      ". Its method and protocol live in a note inside this ", S.collectionKey ? "collection" : "library",
       "; each screening decision is a tag on the item, so everything syncs with Zotero."),
-    h("div", { class: "flow-preview" },
-      pill("Protocol", "acc"), arrow(), pill("Sources"), arrow(), pill("Deduplication"), arrow(),
-      pill("Title/abstract"), arrow(), pill("Full text"), arrow(), pill("Data extraction"), arrow(), pill("Report")),
+    h("div", { class: "create-sec first" },
+      h("h3", null, icon("book"), "Review type"),
+      typeGrid,
+      typeBlurb),
+    flowWrap,
     h("div", { class: "grid2 fields" },
       field("Review title", name),
       field("Review code", code, "Tag namespace, e.g. prisma:<code>:ta=include. It cannot be changed later.")),
@@ -378,6 +474,11 @@ async function renderCreate() {
       rqWrap,
       h("button", { type: "button", class: "btn sm ghost", style: "margin-top:6px", onclick: () => { rqs.push(""); paintRQs(); check(); } }, icon("plus"), "Add research question")),
     h("div", { class: "create-sec" },
+      h("h3", null, icon("layers"), "Question framework"),
+      h("p", { class: "hint" }, "Optional. The starting points of the question, registered with the protocol; they guide the search strings and the criteria."),
+      h("div", { class: "fw-pick" }, fwCurrent, fwHint),
+      fwWrap),
+    h("div", { class: "create-sec" },
       h("h3", null, icon("database"), coll && subs.length ? `Sources found (${subs.length})` : "Sources"),
       field("Where do the records come from?", modeDD),
       srcWrap),
@@ -385,6 +486,9 @@ async function renderCreate() {
   ])));
   paintRQs();
   paintSources();
+  paintTypes();
+  paintFramework();
+  paintFlow();
   check();
 }
 
@@ -564,7 +668,7 @@ function markStale() {
 
 /** Refresh after outside changes without losing the screener's place or a field being typed in. */
 function softRefresh() {
-  if ((S.tab === "ta" || S.tab === "ft") && Core.isRegistered(S.config)) refreshScreen(S.tab);
+  if ((S.tab === "ta" || S.tab === "ft") && Core.screeningOpen(S.config)) refreshScreen(S.tab);
   else if (S.tab === "extract") refreshExtract();
   else if (S.tab === "report") renderTab();
 }
@@ -576,13 +680,16 @@ function stepInfo(id) {
   const m = f.main;
   const o = f.other;
   const c = S.config;
-  const reg = Core.isRegistered(c);
+  const reg = Core.screeningOpen(c);
   switch (id) {
-    case "protocol":
+    case "protocol": {
+      const registered = Core.isRegistered(c);
       return {
         done: reg && !S.protoEdit,
-        sub: S.protoEdit ? "Amending…" : reg ? `Registered ${fmtDate(c.protocol.registeredAt)}` : "Draft · not registered",
+        sub: S.protoEdit ? "Amending…" : registered ? `Registered ${fmtDate(c.protocol.registeredAt)}`
+          : Core.reviewType(c).registration ? "Draft · not registered" : reg ? "Ready · registration optional" : "Draft",
       };
+    }
     case "sources": {
       const n = m.databases.length + m.registers.length + o.sources.length;
       return { sub: `${m.identified + o.identified} records · ${plural(n, "source")}` };
@@ -620,10 +727,10 @@ function renderSteps() {
       type: "button",
       class: `step${S.tab === st.id ? " active" : ""}${info.done ? " done" : ""}${info.locked ? " locked" : ""}`,
       dataset: { tab: st.id },
-      title: `${st.label} (Ctrl+${i + 1})`,
+      title: `${stepLabel(st.id)} (Ctrl+${i + 1})`,
     },
     h("span", { class: "step-dot" }, info.locked ? icon("lock") : info.done ? icon("check") : String(i + 1)),
-    h("span", { class: "step-text" }, h("span", { class: "step-label" }, st.label), h("span", { class: "step-sub" }, info.sub || "")));
+    h("span", { class: "step-text" }, h("span", { class: "step-label" }, stepLabel(st.id)), h("span", { class: "step-sub" }, info.sub || "")));
     b.addEventListener("click", () => switchTab(st.id));
     nav.append(b);
     if (i < STEPS.length - 1) nav.append(h("span", { class: `step-line${info.done ? " done" : ""}` }));
@@ -658,39 +765,57 @@ function renderTab() {
   }
 }
 
-// ====================================================================== PRISMA guidance
+// ====================================================================== guidance
 
 function openGuide(key) {
-  const link = Core.PRISMA_LINKS[key];
+  const link = Core.GUIDE_LINKS[key];
   if (link) Zotero.launchURL(link.url);
 }
 
-/** The "PRISMA guidance" menu in the top bar: every official document, grouped. */
+const TYPE_ORDER = ["systematic", "scoping", "mapping", "narrative"];
+
+/**
+ * The "Guidance" menu in the top bar: this review type's guideline first, then the question
+ * framework, protocol registration, the other review types' main guideline, and the rest.
+ */
 function guidanceMenuItems() {
-  const item = (key) => ({ label: Core.PRISMA_LINKS[key].title, sub: Core.PRISMA_LINKS[key].sub, icon: "external", onClick: () => openGuide(key) });
-  return [
-    { head: "PRISMA 2020 (current guideline)" }, item("statement"), item("checklist"), item("elaboration"), item("flowDiagram"),
-    "-", { head: "Protocol and registration" }, item("protocols"), item("osf"), item("prospero"),
-    "-", { head: "More" }, item("search"), item("extensions"), item("translations"), item("equator"),
-  ];
+  const item = (key) => ({ label: Core.GUIDE_LINKS[key].title, sub: Core.GUIDE_LINKS[key].sub, icon: "external", onClick: () => openGuide(key) });
+  const type = S.config ? Core.reviewTypeId(S.config) : "systematic";
+  const t = Core.REVIEW_TYPES[type];
+  const fw = S.config ? Core.FRAMEWORKS[S.config.protocol.framework] : null;
+  const out = [{ head: `${t.label} · ${t.guideline}` }, ...Core.TYPE_LINKS[type].map(item)];
+  const fwLinks = [...new Set([fw && fw.ref, "methley"].filter(Boolean))];
+  out.push("-", { head: fw && fw.ref ? `Question framework · ${fw.label}` : "Question frameworks" }, ...fwLinks.map(item));
+  out.push("-", { head: "Protocol and registration" }, ...(type === "systematic" ? ["protocols", "osf", "prospero"] : type === "scoping" ? ["jbiProtocol", "osf"] : ["osf"]).map(item));
+  out.push("-", { head: "Other review types" }, ...TYPE_ORDER.filter((x) => x !== type).map((x) => {
+    const o = Core.REVIEW_TYPES[x];
+    const key = Core.TYPE_LINKS[x][0];
+    return { label: `${o.label}: ${Core.GUIDE_LINKS[key].title}`, sub: Core.GUIDE_LINKS[key].sub, icon: "external", onClick: () => openGuide(key) };
+  }));
+  out.push("-", { head: "More" }, ...["search", "extensions", "equator"].map(item));
+  return out;
 }
 
 function guidanceLinks(step) {
-  return h("div", { class: "guidance-links" }, Core.STEP_GUIDANCE[step].links.map((key) =>
-    h("button", { type: "button", class: "chip", title: Core.PRISMA_LINKS[key].url, dataset: { guide: key }, onclick: () => openGuide(key) },
-      icon("external"), Core.PRISMA_LINKS[key].title)));
+  return h("div", { class: "guidance-links" }, Core.stepGuidance(S.config, step).links.map((key) =>
+    h("button", { type: "button", class: "chip", title: Core.GUIDE_LINKS[key].url, dataset: { guide: key }, onclick: () => openGuide(key) },
+      icon("external"), Core.GUIDE_LINKS[key].title)));
+}
+
+function guidanceTitle() {
+  return `Guidance · ${Core.reviewType(S.config).guideline}`;
 }
 
 function guidanceSideBlock(step) {
   return h("div", { class: "side-block guidance-side", dataset: { step } },
-    h("div", { class: "side-title" }, "PRISMA guidance"),
-    h("p", { class: "side-note" }, Core.STEP_GUIDANCE[step].note),
+    h("div", { class: "side-title" }, guidanceTitle()),
+    h("p", { class: "side-note" }, Core.stepGuidance(S.config, step).note),
     guidanceLinks(step));
 }
 
 /** The step's guidance as a card in the page's side rail. */
 function guidanceCard(step) {
-  const el = card("PRISMA guidance", "book", [h("p", { class: "rail-note" }, Core.STEP_GUIDANCE[step].note), guidanceLinks(step)], { cls: "guidance-card" });
+  const el = card(guidanceTitle(), "book", [h("p", { class: "rail-note" }, Core.stepGuidance(S.config, step).note), guidanceLinks(step)], { cls: "guidance-card" });
   el.dataset.step = step;
   return el;
 }
@@ -729,12 +854,23 @@ function protocolEditable() {
   return S.editable && (!Core.isRegistered(S.config) || !!S.protoEdit);
 }
 
+/** How many decisions cite each criterion, and how many records carry each research question. */
 function criteriaUsage() {
   const use = new Map();
   for (const r of S.records) {
-    for (const id of [...r.decision.taReasons, ...r.decision.ftReasons]) use.set(id, (use.get(id) || 0) + 1);
+    for (const id of [...r.decision.taReasons, ...r.decision.ftReasons, ...r.decision.rqs]) use.set(id, (use.get(id) || 0) + 1);
   }
   return use;
+}
+
+/**
+ * Draft IDs stay compact (RQ1..n) while nothing cites an ID of the list. A narrative review screens
+ * before registering, so once a decision cites one, IDs are never reused.
+ */
+function compactIds(prefix) {
+  if (Core.isRegistered(S.config)) return false;
+  const re = new RegExp(`^${prefix}\\d+$`);
+  return ![...criteriaUsage().keys()].some((id) => re.test(id));
 }
 
 /** A protocol edit happened. Drafts save on their own; amendments wait for "Save amendment". */
@@ -760,24 +896,30 @@ function draftRegistrationCard() {
   }, icon(ICON[state]), h("span", { class: "ck-label" }, label), h("span", { class: "ck-value" }, value));
   const [nRQ, nIC, nEC] = [filled("rqs"), filled("include"), filled("exclude")];
   const ready = !probs.length;
+  const t = Core.reviewType(S.config);
+  const fields = Core.frameworkFields(p.framework);
+  const nEl = Core.filledElements(p).length;
   const el = card("Registration", "shield", [
-    h("div", { class: `ck-summary${ready ? " ok" : ""}` }, ready ? "Ready to register" : `${plural(probs.length, "item")} left before registering`),
+    h("div", { class: `ck-summary${ready ? " ok" : ""}` }, ready
+      ? (t.registration ? "Ready to register" : "Screening is open · registering is optional")
+      : `${plural(probs.length, "item")} left before ${t.registration ? "registering" : "screening"}`),
     h("ul", { class: "ck-list" },
       item(nRQ ? "ok" : "todo", "Research questions", nRQ ? String(nRQ) : "Required", "proto-rqs"),
       item(nIC ? "ok" : "todo", "Inclusion criteria", nIC ? String(nIC) : "Required", "proto-ic"),
       item(nEC ? "ok" : "todo", "Exclusion criteria", nEC ? String(nEC) : "Required", "proto-ec"),
       empty.length ? item("warn", "Empty items", empty.join(", "), null) : null,
       item(p.objective.trim() ? "ok" : "opt", "Objective", p.objective.trim() ? "Written" : "Recommended", "proto-review"),
-      (() => {
-        const n = Core.PICO_FIELDS.filter((f) => (p.pico[f.key] || "").trim()).length;
-        return item(n === 4 ? "ok" : "opt", "PICO", n ? `${n} of 4` : "Optional", "proto-pico");
-      })(),
+      fields.length
+        ? item(nEl === fields.length ? "ok" : "opt", Core.FRAMEWORKS[p.framework].label, nEl ? `${nEl} of ${fields.length}` : "Optional", "proto-question")
+        : item("opt", "Question framework", "None", "proto-question"),
       nIC + nEC ? item(defaults.length ? "opt" : "ok", "Criteria adapted to this review", defaults.length ? `${defaults.length} still default` : "Done", "proto-ic") : null,
       item(p.registry ? "ok" : "opt", "External registration", p.registry ? "Recorded" : "Optional", "proto-review")),
     h("div", { class: "rail-actions" }, btn("Register protocol", registerProtocol, "primary", { icon: "shield", disabled: !ready || !S.editable })),
-    h("p", { class: "rail-note" }, ready
-      ? "Registering records today’s date. Later changes become dated amendments with a reason."
-      : "Title/abstract and full-text screening stay locked until the protocol is registered."),
+    h("p", { class: "rail-note" }, !t.registration
+      ? "A narrative review needs no registered protocol. Registering freezes it: later changes become dated amendments with a reason."
+      : ready
+        ? "Registering records today’s date. Later changes become dated amendments with a reason."
+        : "Title/abstract and full-text screening stay locked until the protocol is registered."),
   ]);
   el.id = "reg-card";
   return el;
@@ -810,9 +952,11 @@ function renumberList(p, prefix) {
 function addRow(prefix) {
   const p = protoTarget();
   const list = p[LIST_META[prefix].key];
-  const id = Core.isRegistered(S.config) ? Core.nextProtocolId(p, prefix) : `${prefix}${list.length + 1}`;
+  const compact = compactIds(prefix);
+  if (compact) renumberList(p, prefix);
+  const id = compact ? `${prefix}${list.length + 1}` : Core.nextProtocolId(p, prefix);
   list.push({ id, text: "" });
-  if (!Core.isRegistered(S.config)) p.seq[prefix] = list.length;
+  if (compact) p.seq[prefix] = list.length;
   protoChanged(true);
   renderTab();
   const ta = document.querySelector(`textarea[data-crit="${id}"]`);
@@ -823,9 +967,7 @@ function removeRow(prefix, id) {
   const p = protoTarget();
   const key = LIST_META[prefix].key;
   p[key] = p[key].filter((x) => x.id !== id);
-  const usage = criteriaUsage();
-  // Draft IDs stay compact (RQ1..n), unless a decision already cites one of them.
-  if (!Core.isRegistered(S.config) && !p[key].some((x) => usage.get(x.id))) renumberList(p, prefix);
+  if (compactIds(prefix)) renumberList(p, prefix);
   protoChanged(true);
   renderTab();
 }
@@ -862,8 +1004,8 @@ function listEditor(prefix, editable, usage) {
     wrap.append(h("div", { class: "crit-row" },
       h("span", { class: `crit-id ${meta.cls}` }, x.id),
       body,
-      used ? h("span", { class: "crit-used", title: "Decisions citing this criterion" }, `cited ${used}×`) : null,
-      editable ? iconBtn("trash", used ? `Cited by ${plural(used, "decision")}: reword it instead of removing it` : "Remove", () => removeRow(prefix, x.id), { disabled: used > 0 }) : null));
+      used ? h("span", { class: "crit-used", title: prefix === "RQ" ? "Records tagged with this research question" : "Decisions citing this criterion" }, `cited ${used}×`) : null,
+      editable ? iconBtn("trash", used ? `Cited by ${plural(used, prefix === "RQ" ? "record" : "decision")}: reword it instead of removing it` : "Remove", () => removeRow(prefix, x.id), { disabled: used > 0 }) : null));
   }
   if (editable) {
     wrap.append(h("div", null, h("button", { type: "button", class: "btn ghost sm", onclick: () => addRow(prefix) }, icon("plus"), meta.add)));
@@ -878,13 +1020,16 @@ function renderProtocol(main) {
   const editable = protocolEditable();
   const usage = criteriaUsage();
 
+  const t = Core.reviewType(c);
   const status = registered
     ? (S.protoEdit ? pill("Amending", "maybe", "edit") : pill(`Registered ${fmtDate(c.protocol.registeredAt)}`, "inc", "check"))
-    : pill("Draft · not registered", "", "edit");
+    : pill(t.registration ? "Draft · not registered" : "Not registered · optional", "", "edit");
   const { page, col, rail } = stepPage(h("div", { class: "page-head" },
     h("div", null,
       h("h2", null, "Review protocol"),
-      h("p", { class: "lead" }, "Write and register the research questions and the eligibility criteria before screening. Every include or exclude decision cites these criteria, so the audit trail matches the protocol.")),
+      h("p", { class: "lead" }, t.registration
+        ? "Write and register the research questions and the eligibility criteria before screening. Every include or exclude decision cites these criteria, so the audit trail matches the protocol."
+        : "Write the research questions and the eligibility criteria. A narrative review can screen without registering them; every include or exclude decision still cites a criterion, so the selection can be explained.")),
     status));
 
   if (S.protoEdit) {
@@ -919,23 +1064,23 @@ function renderProtocol(main) {
       field("External registration (optional)", registry, editable ? "PROSPERO, OSF or another registry record, if the protocol is also registered there." : null)),
     field("Objective", objective, editable ? "What the review sets out to answer, in one or two sentences." : null),
   ])));
-  col.append(withId("proto-pico", picoCard(p, editable)));
+  col.append(withId("proto-question", questionCard(p, editable)));
   col.append(withId("proto-rqs", card("Research questions", "question", [listEditor("RQ", editable, usage)], { sub: "Required: write your own. RQ1, RQ2… are listed in the report and the review note." })));
   if (!registered && editable) {
     const empty = ["include", "exclude"].filter((k) => !p[k].length);
     const defaults = Core.unchangedDefaults(p);
     if (empty.length) {
       col.append(callout("info", "info", empty.length === 2 ? "No eligibility criteria yet" : `No ${empty[0] === "include" ? "inclusion" : "exclusion"} criteria yet`,
-        "Start from the default criteria (topic, primary study, peer review, language) and adapt them, or write your own.",
+        `Start from the default criteria of a ${t.short.toLowerCase()} and adapt them, or write your own.`,
         [btn("Add default criteria", insertDefaultCriteria, "primary", { icon: "plus" })]));
     } else if (defaults.length) {
       col.append(callout("info", "info", `${defaults.join(", ")} ${defaults.length === 1 ? "is a" : "are"} default ${defaults.length === 1 ? "criterion" : "criteria"}`,
-        "Edit or remove them so they fit your review before registering. PRISMA-P item 8 lists what to consider: study characteristics (population, intervention, setting, study design, time frame) and report characteristics (years, language, publication status)."));
+        `Edit or remove them so they fit your review${t.registration ? " before registering" : ""}. ${CRITERIA_HINT[Core.reviewTypeId(c)]}`));
     }
   }
   col.append(h("div", { class: "grid2", style: "margin-bottom:16px" },
     withId("proto-ic", card("Inclusion criteria", null, [h("p", { class: "hint" }, "Cited when you include a record (pick every one it meets)."), listEditor("IC", editable, usage)], { cls: "accent-inc" })),
-    withId("proto-ec", card("Exclusion criteria", null, [h("p", { class: "hint" }, "Cited when you exclude. The first one picked is the primary reason in the PRISMA diagram."), listEditor("EC", editable, usage)], { cls: "accent-exc" }))));
+    withId("proto-ec", card("Exclusion criteria", null, [h("p", { class: "hint" }, "Cited when you exclude. The first one picked is the primary reason in the flow diagram."), listEditor("EC", editable, usage)], { cls: "accent-exc" }))));
   col.append(labelsCard());
 
   if (!registered) rail.append(draftRegistrationCard());
@@ -945,23 +1090,120 @@ function renderProtocol(main) {
   autosizeAll(page);
 }
 
-/** PICO: the starting points of the question, before the search. Optional; locked with the protocol. */
-function picoCard(p, editable) {
-  const rows = Core.PICO_FIELDS.map((f) => {
+/** What to consider when adapting the default criteria, per review type. */
+const CRITERIA_HINT = {
+  systematic: "PRISMA-P item 8 lists what to consider: study characteristics (population, intervention, setting, study design, time frame) and report characteristics (years, language, publication status).",
+  scoping: "PRISMA-ScR item 6: the characteristics of the sources of evidence (years, language, publication status), with a rationale, and how they fit the population, concept and context.",
+  mapping: "State which publication types, years and languages count, and how several papers on the same study are handled (Petersen et al. 2015).",
+  narrative: "Say what makes a paper relevant to the questions, and which publication types, years and languages you consider.",
+};
+
+function reviewTypeOptions() {
+  return TYPE_ORDER.map((id) => {
+    const t = Core.REVIEW_TYPES[id];
+    return { value: id, label: t.label, sub: `${t.guideline} · ${t.registration ? "protocol registered before screening" : "registration optional"}` };
+  });
+}
+
+function frameworkOptions() {
+  return Object.entries(Core.FRAMEWORKS).map(([id, fw]) => ({
+    value: id, label: fw.label, sub: fw.elements.length ? `${fw.elements.map((e) => e[1]).join(" · ")} — ${fw.sub}` : fw.sub,
+  }));
+}
+
+/** One textarea (or static text) per element of the question framework. */
+function elementRows(fields, values, editable, onInput) {
+  return fields.map((f) => {
     let control;
     if (editable) {
-      control = h("textarea", { class: "autosize", rows: "1", placeholder: f.ph, dataset: { pico: f.key } }, p.pico[f.key]);
-      control.addEventListener("input", () => { p.pico[f.key] = control.value; autosize(control); protoChanged(false); });
-      control.addEventListener("change", () => { p.pico[f.key] = control.value.replace(/\s+/g, " ").trim(); protoChanged(false); });
+      control = h("textarea", { class: "autosize", rows: "1", placeholder: f.ph, dataset: { element: f.key } }, values[f.key] || "");
+      control.addEventListener("input", () => { onInput(f.key, control.value, false); autosize(control); });
+      control.addEventListener("change", () => onInput(f.key, control.value.replace(/\s+/g, " ").trim(), true));
     } else {
-      control = h("div", { class: "crit-static" }, (p.pico[f.key] || "").trim() || h("span", { class: "faint" }, "(none)"));
+      control = h("div", { class: "crit-static" }, (values[f.key] || "").trim() || h("span", { class: "faint" }, "(none)"));
     }
     return h("div", { class: "crit-row pico-row" },
       h("span", { class: "crit-id pico-id", title: f.label }, f.letter),
       h("div", { class: "pico-body" }, h("span", { class: "pico-label" }, f.label), control));
   });
-  return card("PICO", "layers", [h("div", { class: "crit-list" }, rows)],
-    { sub: "Optional starting points of the question. They guide the search strings and the criteria, and are registered with the protocol." });
+}
+
+/** A chip that opens the paper explaining the question framework. */
+function frameworkRef(id) {
+  const fw = Core.FRAMEWORKS[id];
+  if (!fw || !fw.ref) return null;
+  const link = Core.GUIDE_LINKS[fw.ref];
+  return h("button", { type: "button", class: "chip", title: link.url, dataset: { guide: fw.ref }, onclick: () => openGuide(fw.ref) }, icon("external"), link.title);
+}
+
+/**
+ * Review type and question framework, with the framework's elements. Part of the registered
+ * protocol: before registration they change freely, after it only through an amendment.
+ */
+function questionCard(p, editable) {
+  const t = Core.REVIEW_TYPES[p.reviewType];
+  const fw = Core.FRAMEWORKS[p.framework];
+  const fields = Core.frameworkFields(p.framework);
+  let typeCtl;
+  let fwCtl;
+  if (editable) {
+    typeCtl = dropdown({ value: p.reviewType, cls: "full", options: reviewTypeOptions(), onChange: (v) => changeReviewType(v).catch(fail) });
+    fwCtl = dropdown({ value: p.framework, cls: "full", options: frameworkOptions(), onChange: (v) => changeFramework(v).catch(fail) });
+  } else {
+    typeCtl = h("div", { class: "crit-static" }, t.label);
+    fwCtl = h("div", { class: "crit-static" }, fw.label);
+  }
+  typeCtl.id = "proto-type";
+  fwCtl.id = "proto-framework";
+  const ref = frameworkRef(p.framework);
+  return card("Review type and question", "layers", [
+    h("div", { class: "grid2 fields" },
+      field("Review type", typeCtl, t.blurb),
+      field("Question framework", fwCtl, fields.length ? fw.sub : "The research questions alone define the review.")),
+    fields.length ? h("div", { class: "crit-list" }, elementRows(fields, p.elements, editable, (key, value) => {
+      p.elements[key] = value;
+      protoChanged(false);
+    })) : null,
+    ref ? h("div", { class: "guidance-links", style: "margin-top:10px" }, ref) : null,
+  ], { sub: "Registered with the protocol. The framework's elements are optional: they guide the search strings and the criteria." });
+}
+
+async function changeReviewType(type) {
+  const t = Core.REVIEW_TYPES[type];
+  if (S.protoEdit) {
+    S.protoEdit.draft.reviewType = type;
+    protoChanged(true);
+    renderTab();
+    return;
+  }
+  const changed = Core.applyReviewType(S.config, type, [...criteriaUsage().keys()]);
+  recompute();
+  protoChanged(true);
+  renderTab();
+  const what = { criteria: "default criteria", framework: `framework (${Core.FRAMEWORKS[S.config.protocol.framework].label})`, form: `${t.steps.extract.toLowerCase()} form` };
+  toast(changed.length
+    ? `Now a ${t.label.toLowerCase()}. Its ${changed.map((x) => what[x]).join(", ")} replaced the old defaults.`
+    : `Now a ${t.label.toLowerCase()}.`, { kind: "include" });
+}
+
+async function changeFramework(id) {
+  const p = protoTarget();
+  const keep = new Set(Core.frameworkFields(id).map((f) => f.key));
+  const losing = Core.frameworkFields(p.framework).filter((f) => !keep.has(f.key) && (p.elements[f.key] || "").trim());
+  if (losing.length) {
+    const ok = await modal({
+      title: `Switch to ${Core.FRAMEWORKS[id].label}?`,
+      body: h("p", null, `${losing.map((f) => f.label).join(", ")} ${losing.length === 1 ? "has" : "have"} text, and ${Core.FRAMEWORKS[id].label} has no such element: ${losing.length === 1 ? "it is" : "they are"} removed.`),
+      confirmLabel: "Switch framework",
+    });
+    if (!ok) {
+      renderTab();
+      return;
+    }
+  }
+  Core.setFramework(p, id);
+  protoChanged(true);
+  renderTab();
 }
 
 // ---------------------------------------------------------------------- labels
@@ -1139,10 +1381,13 @@ async function registerProtocol() {
     renderTab();
     return;
   }
+  const t = Core.reviewType(c);
   const ok = await modal({
     title: "Register the protocol?",
     body: [
-      h("p", null, "This records today’s date as the registration date and unlocks title/abstract and full-text screening."),
+      h("p", null, t.registration
+        ? "This records today’s date as the registration date and unlocks title/abstract and full-text screening."
+        : "This records today’s date as the registration date. Screening is already open in a narrative review; registering freezes the protocol."),
       h("p", null, "After that, research questions and criteria change only through a dated amendment with a reason, which the report lists."),
       Core.unchangedDefaults(c.protocol).length
         ? h("p", null, h("b", null, `${Core.unchangedDefaults(c.protocol).join(", ")}: `), "still the default wording. Check that they fit your review.")
@@ -1155,7 +1400,7 @@ async function registerProtocol() {
   recompute();
   await saveNow();
   renderTab();
-  toast("Protocol registered. Screening is unlocked.", { kind: "include", action: { label: "Start screening", onClick: () => switchTab("ta") } });
+  toast(t.registration ? "Protocol registered. Screening is unlocked." : "Protocol registered.", { kind: "include", action: { label: "Start screening", onClick: () => switchTab("ta") } });
 }
 
 async function startAmendment() {
@@ -1508,10 +1753,10 @@ function importCard() {
 
   paintSearch();
   check();
-  const notRegistered = !Core.isRegistered(c);
+  const notRegistered = !Core.isRegistered(c) && Core.reviewType(c).registration;
   return card("Import search results", "download", [
     notRegistered ? callout("info", "info", "The protocol is not registered yet",
-      "PRISMA expects the search to follow the registered protocol. You can import now; screening stays locked until the protocol is registered.") : null,
+      `${Core.reviewType(c).guideline} expects the search to follow the registered protocol. You can import now; screening stays locked until the protocol is registered.`) : null,
     h("div", { class: "imp-grid" },
       field("Exported file", h("div", { class: "row imp-pick" }, pick, fileName), "BibTeX (.bib), RIS (.ris) or any format Zotero imports."),
       h("div", null, field("Database", sourceDD), otherField)),
@@ -2019,16 +2264,19 @@ function refreshScreen(stage) {
 
 function renderLocked(main, stage) {
   const probs = Core.protocolProblems(S.config);
+  const t = Core.reviewType(S.config);
   main.append(h("div", { class: "locked-view" },
     h("div", { class: "lock-badge" }, icon("lock")),
     h("h2", null, `${STAGES[stage].name} screening is locked`),
-    h("p", null, "Register the review protocol first: at least one research question, one inclusion criterion and one exclusion criterion. Every screening decision cites those criteria."),
+    h("p", null, t.registration
+      ? `A ${t.short.toLowerCase()} registers its protocol before screening: at least one research question, one inclusion criterion and one exclusion criterion. Every screening decision cites those criteria.`
+      : "Write at least one research question, one inclusion criterion and one exclusion criterion first. Registering is optional for a narrative review, but every screening decision cites a criterion."),
     h("p", { class: "hint" }, probs.length ? `Still missing: ${probs.join(" ")}` : "The protocol is complete. It only needs to be registered."),
     h("div", { class: "row" }, btn("Open protocol", () => switchTab("protocol"), "primary", { icon: "book" }))));
 }
 
 function renderScreen(main, stage) {
-  if (!Core.isRegistered(S.config)) {
+  if (!Core.screeningOpen(S.config)) {
     renderLocked(main, stage);
     return;
   }
@@ -2611,7 +2859,7 @@ async function undo() {
   S.undo = null;
   if (!(await decide([u.id], u.fields))) return;
   toast("Decision undone.");
-  if (S.tab === u.stage && Core.isRegistered(S.config)) {
+  if (S.tab === u.stage && Core.screeningOpen(S.config)) {
     refreshScreen(u.stage);
     if (S.view[u.stage].order.includes(u.id)) select(u.stage, u.id);
   }
@@ -2688,7 +2936,8 @@ function exDirty(r) {
 
 function renderExtract(main) {
   const ex = S.config.extraction;
-  if (S.ex.mode == null) S.ex.mode = ex.fields.length ? "entry" : "design";
+  // a new review's default fields are shown for adapting until there is a report to fill them in for
+  if (S.ex.mode == null) S.ex.mode = ex.fields.length && exRows().length ? "entry" : "design";
   if (S.ex.mode === "design" || !ex.fields.length) renderExtractDesign(main);
   else renderExtractEntry(main);
 }
@@ -2714,10 +2963,14 @@ function renderExtractDesign(main) {
   const included = exRows().length;
   const { page, col, rail } = stepPage(h("div", { class: "page-head" },
     h("div", null,
-      h("h2", null, "Data extraction form"),
-      h("p", { class: "lead" }, "Define what you record from each included report: the columns of your extraction table. Then fill them in report by report and export the table as CSV.")),
+      h("h2", null, `${stepLabel("extract")} form`),
+      h("p", { class: "lead" }, Core.reviewTypeId(S.config) === "mapping"
+        ? "Define the classification scheme: one field per facet, e.g. research type and contribution type. Then classify each included paper; the report counts the papers per category."
+        : Core.reviewTypeId(S.config) === "scoping"
+          ? "Define what you chart from each included source of evidence: the columns of your charting table. Then fill them in source by source and export the table as CSV."
+          : "Define what you record from each included report: the columns of your extraction table. Then fill them in report by report and export the table as CSV.")),
     h("div", { class: "row" },
-      btn(ex.fields.length ? "Extract data" : "Add a field first", () => { S.ex.mode = "entry"; renderTab(); }, "primary", { icon: "right", disabled: !ex.fields.length }))));
+      btn(ex.fields.length ? (Core.reviewTypeId(S.config) === "mapping" ? "Classify papers" : Core.reviewTypeId(S.config) === "scoping" ? "Chart data" : "Extract data") : "Add a field first", () => { S.ex.mode = "entry"; renderTab(); }, "primary", { icon: "right", disabled: !ex.fields.length }))));
 
   const list = h("div", { class: "xf-list" });
   ex.fields.forEach((f, i) => list.append(fieldEditorRow(f, i, counts.get(f.id) || 0)));
@@ -2834,11 +3087,11 @@ function renderExtractEntry(main) {
   const v = S.ex;
   if (!exRows().length) {
     const { page, col, rail } = stepPage(h("div", { class: "page-head" },
-      h("div", null, h("h2", null, "Data extraction"),
-        h("p", { class: "lead" }, "Fill in the extraction form for each report you included at full text.")),
+      h("div", null, h("h2", null, stepLabel("extract")),
+        h("p", { class: "lead" }, `Fill in the ${stepLabel("extract").toLowerCase()} form for each report you included at full text.`)),
       h("div", { class: "row" }, btn("Edit form", () => { v.mode = "design"; renderTab(); }, null, { icon: "edit" }))));
     col.append(h("section", { class: "card" }, h("div", { class: "empty-card" }, icon("file"), h("b", null, "No included reports yet"),
-      h("p", { class: "muted" }, "Reports you include at full text appear here, ready for extraction."),
+      h("p", { class: "muted" }, `Reports you include at full text appear here, ready for ${stepLabel("extract").toLowerCase()}.`),
       btn("Go to full-text screening", () => switchTab("ft"), null, { icon: "right" }))));
     rail.append(guidanceCard("extract"));
     main.append(page);
@@ -3276,8 +3529,8 @@ function analysisSection() {
       h("h3", null, "Analysis"),
       h("span", { class: "hint" }, charted.length
         ? "Included reports only. Each chart has a table view and an SVG export for the manuscript."
-        : "Included reports only. Yes/no and pick fields of the data extraction form are charted here too."),
-      charted.length ? null : btn("Open data extraction", () => switchTab("extract"), "sm ghost", { icon: "right" })),
+        : `Included reports only. Yes/no and pick fields of the ${stepLabel("extract").toLowerCase()} form are charted here too.`),
+      charted.length ? null : btn(`Open ${stepLabel("extract").toLowerCase()}`, () => switchTab("extract"), "sm ghost", { icon: "right" })),
     h("div", { class: "analysis-grid" }, cards));
 }
 
@@ -3346,7 +3599,7 @@ function renderReport(main) {
   const page = h("div", { class: "page" });
   page.append(h("div", { class: "page-head" },
     h("div", null,
-      h("h2", null, "PRISMA 2020 report"),
+      h("h2", null, Core.reviewType(c).reportTitle),
       h("p", { class: "lead" }, "The flow diagram follows your decisions live. Export it with the decision log and the protocol for the methods section and the supplementary material.")),
     flow.complete ? pill("Complete", "inc", "check") : pill(plural(flow.warnings.length, "open item"), "maybe", "warn")));
 
@@ -3389,17 +3642,18 @@ function renderReport(main) {
     exportRow("note", "Decision log (CSV)", "Every record, its decisions and cited criteria", () => saveFile(`${fileBase()}-decisions.csv`, "CSV", "*.csv", Core.decisionsCSV(rows, c))),
     exportRow("book", "Protocol (Markdown)", "Research questions, criteria, amendments", exportProtocol),
     c.extraction.fields.length
-      ? exportRow("table", "Data extraction (CSV)", `${plural(c.extraction.fields.length, "field")} for each included report`, exportExtraction)
-      : exportRow("table", "Data extraction (CSV)", "Define the form in the Data extraction step first", () => switchTab("extract")),
-    exportRow("layers", "Counts (JSON)", "All PRISMA numbers, machine-readable", () => saveFile(`${fileBase()}-counts.json`, "JSON", "*.json", JSON.stringify({
-      review: { name: c.name, code: c.code, scope: A.scopeLabel(S.libraryID, S.collectionKey) },
+      ? exportRow("table", `${stepLabel("extract")} (CSV)`, `${plural(c.extraction.fields.length, "field")} for each included report`, exportExtraction)
+      : exportRow("table", `${stepLabel("extract")} (CSV)`, `Define the form in the ${stepLabel("extract")} step first`, () => switchTab("extract")),
+    exportRow("layers", "Counts (JSON)", "All flow diagram numbers, machine-readable", () => saveFile(`${fileBase()}-counts.json`, "JSON", "*.json", JSON.stringify({
+      review: { name: c.name, code: c.code, type: Core.reviewTypeId(c), scope: A.scopeLabel(S.libraryID, S.collectionKey) },
       protocol: c.protocol,
       generated: new Date().toISOString(),
       flow,
     }, null, 2))),
     exportRow("zotero", "Write summary to review note", "Counts and protocol, stored in Zotero", async () => { await saveNow(); toast("Review note updated."); })));
   const proto = card("Protocol", "book", [
-    h("p", null, Core.isRegistered(c) ? `Registered ${fmtDate(c.protocol.registeredAt)}` : "Not registered.",
+    h("p", null, `${Core.reviewType(c).label}${Core.FRAMEWORKS[c.protocol.framework].elements.length ? ` · ${Core.FRAMEWORKS[c.protocol.framework].label}` : ""} · `,
+      Core.isRegistered(c) ? `registered ${fmtDate(c.protocol.registeredAt)}` : Core.reviewType(c).registration ? "not registered." : "not registered (optional).",
       c.protocol.amendments.length ? ` · ${plural(c.protocol.amendments.length, "amendment")}` : ""),
     h("ul", { class: "rq-list", style: "padding:0" }, c.protocol.rqs.map((x) => h("li", null, h("b", null, x.id), h("span", null, x.text)))),
   ], { right: btn("Open", () => switchTab("protocol"), "sm") });
@@ -3449,11 +3703,11 @@ function showShortcuts() {
       row(["U"], "Back to undecided"),
       row(["J"], "Next record (also ↓)"),
       row(["K"], "Previous record (also ↑)"),
-      row(["O"], "Open the PDF (full text, data extraction)"),
+      row(["O"], `Open the PDF (full text, ${stepLabel("extract").toLowerCase()})`),
       row(["L"], "Type a label for the current record"),
       row(["/"], "Search the list"),
       row(["Ctrl", "Z"], "Undo the last decision"),
-      row(["D"], "Mark the report done or not done (data extraction)"),
+      row(["D"], `Mark the report done or not done (${stepLabel("extract").toLowerCase()})`),
       row(["Ctrl", "1–7"], "Go to step 1–7"),
       row(["F5"], "Reload from Zotero"),
       row(["?"], "This list"))),
@@ -3495,7 +3749,7 @@ function onKey(e) {
     return;
   }
   const stage = S.tab;
-  if ((stage !== "ta" && stage !== "ft") || !S.config || !Core.isRegistered(S.config)) return;
+  if ((stage !== "ta" && stage !== "ft") || !S.config || !Core.screeningOpen(S.config)) return;
   const v = S.view[stage];
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   let handled = true;

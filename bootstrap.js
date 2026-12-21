@@ -346,9 +346,10 @@ async function decide(context, fields, reasonFor) {
   if (!ids.length) return;
   const win = Zotero.getMainWindow();
   const config = review.config;
-  if (("ta" in fields || "ft" in fields) && !PrismaCore.isRegistered(config)) {
-    Services.prompt.alert(win, "Literature Review",
-      "Screening is locked until the review protocol (research questions and eligibility criteria) is registered. Open the review window and register it first.");
+  if (("ta" in fields || "ft" in fields) && !PrismaCore.screeningOpen(config)) {
+    Services.prompt.alert(win, "Literature Review", PrismaCore.reviewType(config).registration
+      ? "Screening is locked until the review protocol (research questions and eligibility criteria) is registered. Open the review window and register it first."
+      : "Screening is locked until the protocol has at least one research question, one inclusion and one exclusion criterion. Open the review window and write them first.");
     return;
   }
   if (reasonFor) {

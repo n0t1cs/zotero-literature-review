@@ -236,16 +236,19 @@ async function run() {
       await Zotero.Promise.delay(250);
       guided.push(!!rw.document.querySelector(`[data-step="${tab}"] .guidance-links .chip`));
     }
-    ok("every step shows PRISMA guidance links", guided.every(Boolean), guided);
+    ok("every step shows guidance links", guided.every(Boolean), guided);
+    ok("a systematic review's guidance is PRISMA 2020", /Guidance · PRISMA 2020/.test(rw.document.querySelector(".guidance-card").textContent));
     rw.document.querySelector('[data-step="report"] .chip[data-guide="flowDiagram"]').click();
     rw.document.querySelector(".guide-btn").click();
     await Zotero.Promise.delay(250);
     const menuItems = [...rw.document.querySelectorAll(".pop .pop-item")];
-    ok("guidance menu lists the official documents", menuItems.length === Object.keys(Core.PRISMA_LINKS).length, menuItems.length);
+    const expected = rw.guidanceMenuItems().filter((x) => x && x.label);
+    ok("guidance menu lists the review type's guideline first, then frameworks, registration, other types", menuItems.length === expected.length
+      && /PRISMA 2020 statement/.test(menuItems[0].textContent) && menuItems.some((b) => /Scoping review: PRISMA-ScR/.test(b.textContent)), menuItems.map((b) => b.textContent.slice(0, 40)));
     const checklistItem = menuItems.find((b) => /PRISMA 2020 checklist/.test(b.textContent));
     if (checklistItem) checklistItem.click();
     await Zotero.Promise.delay(150);
-    ok("guidance links open the official pages", launched[0] === Core.PRISMA_LINKS.flowDiagram.url && launched[1] === Core.PRISMA_LINKS.checklist.url, launched);
+    ok("guidance links open the official pages", launched[0] === Core.GUIDE_LINKS.flowDiagram.url && launched[1] === Core.GUIDE_LINKS.checklist.url, launched);
   } finally {
     Zotero.launchURL = realLaunch;
   }
@@ -609,7 +612,12 @@ async function run() {
   const ecText = ew.document.querySelector(".create").textContent;
   ok("an empty collection is welcomed, not refused", /This collection is empty/.test(ecText), ecText.slice(0, 300));
   ok("an empty collection defaults to one subcollection per database",
-    /One subcollection per database/.test(ew.document.querySelector(".create .dd").textContent), ew.document.querySelector(".create .dd").textContent);
+    /One subcollection per database/.test(ew.document.querySelector("#create-mode").textContent), ew.document.querySelector("#create-mode").textContent);
+  const typeCards = [...ew.document.querySelectorAll(".create .type-card")];
+  ok("the create form offers four review types, a systematic review by default", typeCards.length === 4
+    && typeCards[0].dataset.type === "systematic" && typeCards[0].getAttribute("aria-checked") === "true", typeCards.map((c) => c.dataset.type));
+  ok("a systematic review starts with PICO", /PICO/.test(ew.document.querySelector(".create .fw-pick .dd").textContent)
+    && ew.document.querySelectorAll(".create textarea[data-element]").length === 4, ew.document.querySelector(".create .fw-pick .dd").textContent);
   const createBtn = () => [...ew.document.querySelectorAll(".create button")].find((b) => b.textContent === "Confirm and create review");
   ok("a review cannot be created without a research question", createBtn() && createBtn().disabled);
   const rq0 = ew.document.querySelector('.create textarea[data-rq="0"]');
@@ -617,9 +625,9 @@ async function run() {
   rq0.dispatchEvent(new ew.Event("input"));
   ok("writing one enables it", !createBtn().disabled);
   createBtn().click();
-  await waitFor(() => ew.document.querySelector("#proto-pico"), 15000, "protocol with PICO");
-  const picoP = ew.document.querySelector('#proto-pico textarea[data-pico="p"]');
-  ok("the protocol has PICO fields", !!picoP && ew.document.querySelectorAll("#proto-pico textarea[data-pico]").length === 4);
+  await waitFor(() => ew.document.querySelector("#proto-question"), 15000, "protocol with PICO");
+  const picoP = ew.document.querySelector('#proto-question textarea[data-element="population"]');
+  ok("the protocol has PICO fields", !!picoP && ew.document.querySelectorAll("#proto-question textarea[data-element]").length === 4);
   ok("the research question written on creation is in the protocol", ew.document.querySelector('#proto-rqs textarea[data-crit="RQ1"]') && /SPAD sensors/.test(ew.document.querySelector('#proto-rqs textarea[data-crit="RQ1"]').value));
   picoP.value = "Mobile robots in low light";
   picoP.dispatchEvent(new ew.Event("input"));
@@ -666,7 +674,8 @@ async function run() {
   ew.close();
   await Zotero.Promise.delay(400);
   const ecSaved = (await A.findReview(libraryID, ec.key)).review;
-  ok("PICO and the search log are saved in the review note", ecSaved && ecSaved.config.protocol.pico.p === "Mobile robots in low light"
+  ok("PICO and the search log are saved in the review note", ecSaved && ecSaved.config.protocol.elements.population === "Mobile robots in low light"
+    && ecSaved.config.protocol.pico.p === "Mobile robots in low light"
     && ecSaved.config.searches.length === 2 && ecSaved.config.sources.Scopus.query === q1 && ecSaved.config.sources.Scopus.reported === 4
     && /<h3>Searches<\/h3>/.test(ecSaved.note.getNote()), ecSaved && { searches: ecSaved.config.searches, sources: ecSaved.config.sources });
   ok("the review note keeps the imported files and the file names", ecSaved && ecSaved.config.searches[0].files.map((f) => f.name).join() === "scopus-part1.bib,scopus-part2.bib");
@@ -741,6 +750,107 @@ async function run() {
   await Zotero.Promise.delay(300);
   const scSaved = (await A.findReview(libraryID, sc.key)).review.config;
   ok("the typed search details of the one search are kept", scSaved.sourceMode === "subcollection" && scSaved.sources["IEEE Xplore"].query === "spad", scSaved.sources);
+
+  // ---- review types: a scoping review with PCC chosen on creation, then changed to a narrative review
+  const tc = await mkColl("Scoping start");
+  const tw = Zotero.PrismaPipeline.openReview(win, libraryID, tc.key);
+  await waitFor(() => tw.document && tw.document.querySelector(".create .type-card"), 15000, "create form with review types");
+  const tcards = () => [...tw.document.querySelectorAll(".create .type-card")];
+  const fwText = () => tw.document.querySelector(".create .fw-pick .dd").textContent;
+  tcards().find((c) => c.dataset.type === "scoping").click();
+  await Zotero.Promise.delay(200);
+  const tflow = tw.document.querySelector(".create .flow-preview").textContent;
+  ok("choosing a scoping review selects PCC and renames the review and its steps", /PCC/.test(fwText())
+    && tcards().find((c) => c.dataset.type === "scoping").getAttribute("aria-checked") === "true"
+    && tw.document.querySelectorAll(".create textarea[data-element]").length === 3
+    && / scoping review$/.test(tw.document.querySelector(".create .grid2 input[type=text]").value)
+    && /Data charting/.test(tflow) && /PRISMA-ScR report/.test(tflow), [fwText(), tflow, tw.document.querySelector(".create .grid2 input[type=text]").value]);
+  const tconcept = tw.document.querySelector('.create textarea[data-element="concept"]');
+  tconcept.value = "Single-photon depth sensing";
+  tconcept.dispatchEvent(new tw.Event("input"));
+  const trq = tw.document.querySelector('.create textarea[data-rq="0"]');
+  trq.value = "How is single-photon depth sensing evaluated on mobile robots?";
+  trq.dispatchEvent(new tw.Event("input"));
+  [...tw.document.querySelectorAll(".create button")].find((b) => b.textContent === "Confirm and create review").click();
+  await waitFor(() => tw.document.querySelector("#proto-question"), 15000, "scoping protocol");
+  await Zotero.Promise.delay(300);
+  const stepNames = () => [...tw.document.querySelectorAll("#steps .step-label")].map((x) => x.textContent);
+  ok("the steps carry the scoping review's names", stepNames()[5] === "Data charting" && stepNames()[6] === "PRISMA-ScR report", stepNames());
+  ok("the protocol shows the type and the PCC elements, with the concept written on creation",
+    /Scoping review/.test(tw.document.querySelector("#proto-type").textContent)
+    && tw.document.querySelectorAll("#proto-question textarea[data-element]").length === 3
+    && tw.document.querySelector('#proto-question textarea[data-element="concept"]').value === "Single-photon depth sensing");
+  ok("the guidance follows PRISMA-ScR and links the JBI protocol guidance", /Guidance · PRISMA-ScR/.test(tw.document.querySelector(".guidance-card").textContent)
+    && !!tw.document.querySelector('.guidance-card .chip[data-guide="jbiProtocol"]') && !!tw.document.querySelector('#proto-question .chip[data-guide="jbiScoping"]'));
+  ok("the registration checklist counts the PCC elements", /PCC\s*1 of 3/.test(tw.document.querySelector("#reg-card").textContent), tw.document.querySelector("#reg-card").textContent);
+  ok("the scoping defaults are in place", [...tw.document.querySelectorAll("#proto-ic .crit-id")].map((e) => e.textContent).join() === "IC1,IC2,IC3"
+    && /Any type of evidence/.test(tw.document.querySelector("#proto-ic").textContent));
+  ok("the guidance menu starts with PRISMA-ScR", tw.guidanceMenuItems()[0].head === "Scoping review · PRISMA-ScR", tw.guidanceMenuItems()[0]);
+  tw.document.querySelector('#steps button[data-tab="ta"]').click();
+  await Zotero.Promise.delay(300);
+  ok("a scoping review screens only after registering", !!tw.document.querySelector(".locked-view") && /registers its protocol/.test(tw.document.querySelector(".locked-view").textContent)
+    && tw.document.querySelector('#steps button[data-tab="ta"]').classList.contains("locked"));
+  tw.document.querySelector('#steps button[data-tab="extract"]').click();
+  await Zotero.Promise.delay(300);
+  ok("data charting starts with the charting fields", /Data charting form/.test(tw.document.querySelector(".page-head h2").textContent)
+    && [...tw.document.querySelectorAll(".xf-list input[data-field-name]")].map((i) => i.value).join("|") === "Type of evidence source|Country or setting|Key findings related to the review questions",
+    [...tw.document.querySelectorAll(".xf-list input[data-field-name]")].map((i) => i.value));
+  tw.document.querySelector('#steps button[data-tab="report"]').click();
+  await Zotero.Promise.delay(300);
+  ok("the report is the PRISMA-ScR report", tw.document.querySelector(".page-head h2").textContent === "PRISMA-ScR report");
+
+  // the type changes until registration: untouched defaults follow it, a filled framework stays
+  tw.document.querySelector('#steps button[data-tab="protocol"]').click();
+  await Zotero.Promise.delay(300);
+  await tw.changeReviewType("narrative");
+  await Zotero.Promise.delay(300);
+  ok("a narrative review gets its own default criteria; the filled PCC stays", [...tw.document.querySelectorAll("#proto-ic .crit-id")].map((e) => e.textContent).join() === "IC1,IC2"
+    && /PCC/.test(tw.document.querySelector("#proto-framework").textContent), [...tw.document.querySelectorAll("#proto-ic .crit-id")].map((e) => e.textContent));
+  ok("a narrative review screens without registering", !tw.document.querySelector('#steps button[data-tab="ta"]').classList.contains("locked")
+    && /registration optional/.test(tw.document.querySelector('#steps button[data-tab="protocol"]').textContent)
+    && /Screening is open/.test(tw.document.querySelector("#reg-card").textContent), tw.document.querySelector('#steps button[data-tab="protocol"]').textContent);
+  ok("its steps and guidance follow the type", stepNames()[5] === "Data extraction" && stepNames()[6] === "Report"
+    && /Guidance · SANRA/.test(tw.document.querySelector(".guidance-card").textContent), stepNames());
+  // switching the framework drops an element with text, after asking
+  const fwSwitch = tw.changeFramework("pico");
+  await waitFor(() => tw.document.querySelector(".modal"), 5000, "framework modal");
+  ok("switching to a framework without the concept asks first", /Concept has text/.test(tw.document.querySelector(".modal").textContent), tw.document.querySelector(".modal").textContent);
+  tw.document.querySelector(".modal .btn.primary").click();
+  await fwSwitch;
+  await Zotero.Promise.delay(300);
+  ok("PICO replaces PCC; the population is kept", tw.document.querySelectorAll("#proto-question textarea[data-element]").length === 4
+    && /PICO/.test(tw.document.querySelector("#proto-framework").textContent));
+  tw.document.querySelector('#steps button[data-tab="ta"]').click();
+  await Zotero.Promise.delay(300);
+  ok("title/abstract screening opens without a registered protocol", !tw.document.querySelector(".locked-view") && !!tw.document.querySelector("#search-ta"));
+  tw.close();
+  await Zotero.Promise.delay(400);
+  const tSaved = (await A.findReview(libraryID, tc.key)).review;
+  ok("the type and the framework are saved in the review note", tSaved && tSaved.config.protocol.reviewType === "narrative" && tSaved.config.protocol.framework === "pico"
+    && tSaved.config.extraction.fields.length === 0 && /Literature review \(narrative\), review code/.test(tSaved.note.getNote()) && /following SANRA/.test(tSaved.note.getNote()),
+    tSaved && { type: tSaved.config.protocol.reviewType, fw: tSaved.config.protocol.framework, fields: tSaved.config.extraction.fields.length });
+
+  // a review saved by 1.1.0 (PICO only, no review type) opens as a systematic review with its PICO
+  const lc = await mkColl("Saved by 1.1.0");
+  const legacy = JSON.parse(JSON.stringify(Core.defaultConfig({ name: "Old review", code: "old", collectionKey: lc.key })));
+  delete legacy.protocol.reviewType;
+  delete legacy.protocol.framework;
+  delete legacy.protocol.elements;
+  legacy.protocol.pico = { p: "Legged robots", i: "SPAD lidar", c: "", o: "Depth error" };
+  legacy.protocol.rqs = [{ id: "RQ1", text: "q" }];
+  legacy.protocol.registeredAt = "2026-12-01T10:00:00.000Z";
+  ok("the 1.1.0 note has no review type or framework", !/"reviewType"|"framework"/.test(Core.renderReviewNote(legacy, null)));
+  await A.saveReview(libraryID, legacy, null, null);
+  const lw2 = Zotero.PrismaPipeline.openReview(win, libraryID, lc.key);
+  await waitFor(() => lw2.document && lw2.document.querySelector("#steps .step"), 15000, "1.1.0 review");
+  lw2.document.querySelector('#steps button[data-tab="protocol"]').click();
+  await waitFor(() => lw2.document.querySelector("#proto-question"), 8000, "1.1.0 protocol");
+  const statics = [...lw2.document.querySelectorAll("#proto-question .crit-static")].map((x) => x.textContent);
+  ok("a 1.1.0 review opens as a systematic review with its PICO", statics[0] === "Systematic review" && statics[1] === "PICO"
+    && statics[2] === "Legged robots" && statics[5] === "Depth error" && lw2.document.querySelector(".page-head h2").textContent === "Review protocol", statics);
+  ok("its screening stays open (registered)", !lw2.document.querySelector('#steps button[data-tab="ta"]').classList.contains("locked"));
+  lw2.close();
+  await Zotero.Promise.delay(300);
 
   // ---- the PRISMA column in Zotero's item list: colour, label and cited criteria
   const pcol = Zotero.ItemTreeManager.getCustomColumns().find((c) => c.pluginID === "zotero-prisma@n0t1cs.github.io");

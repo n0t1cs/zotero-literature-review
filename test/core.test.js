@@ -377,18 +377,27 @@ test("protocol: default criteria, no default research questions", () => {
   assert.deepEqual(C.unchangedDefaults(p).includes("IC2"), false);
 });
 
-test("PRISMA guidance links", () => {
-  for (const [key, link] of Object.entries(C.PRISMA_LINKS)) {
+test("guidance links: every review type, every step", () => {
+  for (const [key, link] of Object.entries(C.GUIDE_LINKS)) {
     assert.match(link.url, /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}\//, key);
     assert.ok(link.title && link.sub, key);
   }
-  for (const step of ["protocol", "sources", "dedup", "ta", "ft", "extract", "report"]) {
-    const g = C.STEP_GUIDANCE[step];
-    assert.ok(g && g.note && g.links.length, step);
-    for (const k of g.links) assert.ok(C.PRISMA_LINKS[k], `${step} -> ${k}`);
+  for (const type of Object.keys(C.REVIEW_TYPES)) {
+    assert.ok(C.TYPE_LINKS[type].length, type);
+    for (const k of C.TYPE_LINKS[type]) assert.ok(C.GUIDE_LINKS[k], `${type} -> ${k}`);
+    const config = { protocol: { reviewType: type } };
+    for (const step of ["protocol", "sources", "dedup", "ta", "ft", "extract", "report"]) {
+      const g = C.stepGuidance(config, step);
+      assert.ok(g && g.note && g.links.length, `${type}/${step}`);
+      for (const k of g.links) assert.ok(C.GUIDE_LINKS[k], `${type}/${step} -> ${k}`);
+    }
+  }
+  for (const [id, fw] of Object.entries(C.FRAMEWORKS)) if (fw.ref) assert.ok(C.GUIDE_LINKS[fw.ref], id);
+  // PRISMA-ScR's published checklist has 22 items; no note may cite a higher one
+  for (const g of Object.values(C.GUIDANCE.scoping)) {
+    for (const m of g.note.matchAll(/items? (\d+)(?:[–-](\d+))?/g)) assert.ok(Number(m[2] || m[1]) <= 22, g.note);
   }
 });
-
 
 test("labels: tags, edits, sync, summary, CSV", () => {
   // parsing: several rq= and label= tags; invalid RQ IDs ignored
@@ -665,23 +674,143 @@ test("charts: SVG marks, labels, escaping", () => {
 });
 
 
-test("protocol: PICO is normalised, diffed and reported", () => {
+test("protocol: question frameworks are normalised, switched, diffed and reported", () => {
   const config = C.normalizeConfig(C.defaultConfig({ name: "SPAD review", code: "spad", collectionKey: "ABCD1234" }));
-  assert.deepEqual(config.protocol.pico, { p: "", i: "", c: "", o: "" }, "empty by default");
+  assert.equal(config.protocol.framework, "pico", "a systematic review starts with PICO");
+  assert.deepEqual(config.protocol.elements, { population: "", intervention: "", comparison: "", outcome: "" }, "empty by default");
   const before = JSON.parse(JSON.stringify(config.protocol));
-  config.protocol.pico.p = "Mobile robots in low light";
-  config.protocol.pico.o = "Depth error";
+  config.protocol.elements.population = "Mobile robots in low light";
+  config.protocol.elements.outcome = "Depth error";
   const p2 = C.normalizeProtocol(JSON.parse(JSON.stringify(config.protocol)));
-  assert.equal(p2.pico.p, "Mobile robots in low light", "kept through a save");
-  assert.deepEqual(C.protocolDiff(before, config.protocol), ["PICO P added", "PICO O added"]);
+  assert.equal(p2.elements.population, "Mobile robots in low light", "kept through a save");
+  assert.deepEqual(C.protocolDiff(before, config.protocol), ["PICO P (Population / problem) added", "PICO O (Outcomes) added"]);
   const after = JSON.parse(JSON.stringify(config.protocol));
-  after.pico.o = "";
-  after.pico.p = "Ground robots";
-  assert.deepEqual(C.protocolDiff(config.protocol, after), ["PICO P changed", "PICO O removed"]);
-  assert.match(C.protocolMarkdown(config), /## PICO\n\n- \*\*P\*\* \(Population \/ problem\): Mobile robots in low light\n- \*\*O\*\* \(Outcomes\): Depth error/);
+  after.elements.outcome = "";
+  after.elements.population = "Ground robots";
+  assert.deepEqual(C.protocolDiff(config.protocol, after), ["PICO P (Population / problem) changed", "PICO O (Outcomes) removed"]);
+  assert.match(C.protocolMarkdown(config), /## Question \(PICO\)\n\n- \*\*P\*\* \(Population \/ problem\): Mobile robots in low light\n- \*\*O\*\* \(Outcomes\): Depth error/);
   assert.match(C.renderReviewNote(config, null), /<h3>PICO<\/h3><ul><li><b>P<\/b> \(Population \/ problem\) Mobile robots in low light<\/li>/);
-  assert.deepEqual(C.normalizeProtocol({ pico: { p: 3, i: "x" } }).pico, { p: "", i: "x", c: "", o: "" }, "junk dropped");
-  assert.deepEqual(C.normalizeProtocol({}).pico, { p: "", i: "", c: "", o: "" }, "a protocol from 1.0 gets an empty PICO");
+
+  // the stored note keeps pico { p, i, c, o } for copies of the plugin older than 1.2.0
+  const stored = JSON.parse(C.unescapeHTML(C.renderReviewNote(config, null).match(/<pre>PRISMA-REVIEW-CONFIG v1 (.*)<\/pre>/s)[1]));
+  assert.deepEqual(stored.protocol.pico, { p: "Mobile robots in low light", i: "", c: "", o: "Depth error" });
+
+  // 1.1.0 and earlier: pico only, read as a systematic review with PICO
+  const old = C.normalizeProtocol({ pico: { p: "robots", i: 3, c: "", o: "err" } });
+  assert.equal(old.reviewType, "systematic");
+  assert.equal(old.framework, "pico");
+  assert.deepEqual(old.elements, { population: "robots", intervention: "", comparison: "", outcome: "err" }, "junk dropped");
+  assert.deepEqual(C.normalizeProtocol({}).elements, { population: "", intervention: "", comparison: "", outcome: "" }, "a protocol from 1.0 gets an empty PICO");
+  assert.equal(C.normalizeProtocol({ reviewType: "bogus", framework: "bogus" }).reviewType, "systematic");
+
+  // switching keeps the shared elements and drops the rest
+  const p = C.normalizeProtocol(JSON.parse(JSON.stringify(config.protocol)));
+  assert.deepEqual(C.setFramework(p, "picoc"), [], "PICO -> PICOC loses nothing");
+  assert.deepEqual(Object.keys(p.elements), ["population", "intervention", "comparison", "outcome", "context"]);
+  assert.equal(p.elements.population, "Mobile robots in low light");
+  assert.deepEqual(C.setFramework(p, "pcc"), ["Outcomes"], "PCC has no outcome");
+  assert.deepEqual(Object.keys(p.elements), ["population", "concept", "context"]);
+  assert.equal(p.elements.population, "Mobile robots in low light");
+  assert.deepEqual(p.pico, { p: "Mobile robots in low light", i: "", c: "", o: "" });
+  assert.throws(() => C.setFramework(p, "nope"), /Unknown question framework/);
+  const q = JSON.parse(JSON.stringify(p));
+  p.elements.concept = "Single-photon depth sensing";
+  assert.deepEqual(C.protocolDiff(q, p), ["PCC C (Concept) added"]);
+  const r = JSON.parse(JSON.stringify(p));
+  C.setFramework(r, "spider");
+  assert.deepEqual(C.protocolDiff(p, r), [
+    "Question framework changed from PCC to SPIDER",
+    "SPIDER P (Population / participants) removed", "SPIDER C (Concept) removed",
+  ]);
+
+  // every framework: unique element keys, known elements, a letter each
+  for (const [id, fw] of Object.entries(C.FRAMEWORKS)) {
+    const fields = C.frameworkFields(id);
+    assert.equal(new Set(fields.map((f) => f.key)).size, fields.length, id);
+    for (const f of fields) assert.ok(f.letter && f.label && f.ph, `${id}.${f.key}`);
+    assert.equal(fw.elements.map((e) => e[1]).join(""), { none: "", pico: "PICO", picos: "PICOS", picoc: "PICOC", pcc: "PCC", spider: "SPIDER", peo: "PEO", spice: "SPICE" }[id], id);
+  }
+});
+
+test("review types: defaults, lock, type change before registration", () => {
+  const make = (type) => C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "K", reviewType: type }));
+  const sys = make("systematic");
+  assert.equal(C.reviewTypeId(sys), "systematic");
+  assert.equal(C.reviewTypeId(C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "K" }))), "systematic", "the default");
+  assert.equal(sys.extraction.fields.length, 0);
+  const sc = make("scoping");
+  assert.equal(sc.protocol.framework, "pcc");
+  assert.deepEqual(sc.protocol.include.map((x) => x.text), C.DEFAULT_CRITERIA_BY_TYPE.scoping.include);
+  assert.deepEqual(sc.extraction.fields.map((f) => [f.id, f.type, f.name]), [
+    ["D1", "one", "Type of evidence source"], ["D2", "text", "Country or setting"], ["D3", "text", "Key findings related to the review questions"]]);
+  const mp = make("mapping");
+  assert.equal(mp.protocol.framework, "picoc");
+  assert.deepEqual(mp.extraction.fields.map((f) => f.options.length), [6, 5], "research type and contribution facets");
+  assert.deepEqual(mp.protocol.exclude.map((x) => x.id), ["EC1", "EC2", "EC3", "EC4"]);
+  const nr = make("narrative");
+  assert.equal(nr.protocol.framework, "none");
+  assert.deepEqual(nr.protocol.elements, {});
+  for (const t of ["systematic", "scoping", "mapping", "narrative"]) {
+    const c = make(t);
+    assert.equal(C.unchangedDefaults(c.protocol).length, c.protocol.include.length + c.protocol.exclude.length, `${t}: all default wording`);
+  }
+
+  // screening lock: registered protocol for every type but the narrative review
+  for (const c of [sys, sc, mp, nr]) c.protocol.rqs = [{ id: "RQ1", text: "Which methods…?" }];
+  assert.equal(C.screeningOpen(sys), false);
+  assert.equal(C.screeningOpen(sc), false);
+  assert.equal(C.screeningOpen(mp), false);
+  assert.equal(C.screeningOpen(nr), true, "narrative: open once the protocol has questions and criteria");
+  nr.protocol.exclude = [];
+  assert.equal(C.screeningOpen(nr), false, "narrative: no exclusion criterion, still locked");
+  assert.match(C.computeFlow([], nr).warnings.join(" "), /needs at least one research question/);
+  sys.protocol.registeredAt = "2026-12-21T10:00:00Z";
+  assert.equal(C.screeningOpen(sys), true);
+  assert.doesNotMatch(C.computeFlow([], sys).warnings.join(" "), /not registered/);
+  assert.match(C.computeFlow([], sc).warnings.join(" "), /not registered yet/);
+
+  // type change: untouched defaults follow the type; edited ones stay
+  const a = make("systematic");
+  assert.deepEqual(C.applyReviewType(a, "scoping"), ["criteria", "framework", "form"]);
+  assert.equal(a.protocol.reviewType, "scoping");
+  assert.equal(a.protocol.framework, "pcc");
+  assert.deepEqual(a.protocol.include.map((x) => x.text), C.DEFAULT_CRITERIA_BY_TYPE.scoping.include);
+  assert.deepEqual(a.protocol.include.map((x) => x.id), ["IC1", "IC2", "IC3"]);
+  assert.equal(a.extraction.fields[0].name, "Type of evidence source");
+  assert.deepEqual(C.applyReviewType(a, "scoping"), [], "same type: nothing to do");
+  const b = make("systematic");
+  b.protocol.include[0].text = "Ground robots only";
+  b.protocol.elements.population = "Ground robots";
+  assert.deepEqual(C.applyReviewType(b, "mapping"), ["form"], "edited criteria and a filled framework are kept; the empty form gets the facets");
+  assert.equal(b.protocol.framework, "pico");
+  assert.equal(b.protocol.include[0].text, "Ground robots only");
+  assert.equal(b.extraction.fields[0].name, "Research type");
+  const d = make("systematic");
+  assert.deepEqual(C.applyReviewType(d, "narrative", ["EC2"]), ["framework"], "a cited default criterion is never replaced");
+  const e = make("mapping");
+  e.extraction.values.K1 = { D1: "Evaluation research" };
+  assert.deepEqual(C.applyReviewType(e, "systematic"), ["criteria", "framework"], "a form with values is kept");
+  assert.equal(e.extraction.fields.length, 2);
+  assert.throws(() => C.applyReviewType(e, "umbrella"), /Unknown review type/);
+
+  // amendments record a type change
+  const f = make("systematic");
+  const before = JSON.parse(JSON.stringify(f.protocol));
+  f.protocol.reviewType = "scoping";
+  assert.deepEqual(C.protocolDiff(before, f.protocol), ["Review type changed from Systematic review to Scoping review"]);
+
+  // the note and the exported protocol name the type and its guideline
+  assert.match(C.renderReviewNote(sc, null), /Scoping review, review code <b>r<\/b>.*following PRISMA-ScR\./);
+  assert.match(C.renderReviewNote(nr, null), /Not registered \(not required for this review type\)/);
+  assert.match(C.protocolMarkdown(mp), /Review type: Systematic mapping study \(reported with Petersen et al\. 2015\)/);
+  assert.match(C.protocolMarkdown(mp), /## Classification form \(not part of the registered protocol\)/);
+});
+
+test("protocol IDs: never reused once something cites them", () => {
+  const p = C.normalizeProtocol({ include: [{ id: "IC1", text: "a" }, { id: "IC3", text: "c" }], seq: { IC: 1 } });
+  assert.equal(C.nextProtocolId(p, "IC"), "IC4", "above the highest ID, even when seq lags");
+  assert.equal(C.nextProtocolId(p, "IC"), "IC5");
+  assert.equal(C.nextProtocolId(p, "RQ"), "RQ1");
 });
 
 test("search log: imports per database, hit counts, per-source documentation", () => {

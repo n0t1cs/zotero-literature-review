@@ -36,13 +36,85 @@
   const SOURCE_MODES = ["subcollection", "single", "libraryCatalog"];
   /** Protocol lists: ID prefix -> key in config.protocol. */
   const PROTOCOL_LISTS = { RQ: "rqs", IC: "include", EC: "exclude" };
-  /** PICO: the question's starting points, written before the search. Optional, part of the registered protocol. */
-  const PICO_FIELDS = [
-    { key: "p", letter: "P", label: "Population / problem", ph: "Who or what is studied, e.g. mobile robots working in low light" },
-    { key: "i", letter: "I", label: "Intervention / exposure", ph: "e.g. depth sensing with single-photon (SPAD) sensors" },
-    { key: "c", letter: "C", label: "Comparison", ph: "e.g. conventional time-of-flight cameras and lidar" },
-    { key: "o", letter: "O", label: "Outcomes", ph: "e.g. depth error, frame rate, power use" },
-  ];
+  /**
+   * Elements of a structured review question. Keys are shared across frameworks, so switching from
+   * PICO to PICOC keeps P, I, C and O and only adds the context.
+   */
+  const QUESTION_ELEMENTS = {
+    population: { label: "Population / problem", ph: "Who or what is studied, e.g. mobile robots working in low light" },
+    intervention: { label: "Intervention", ph: "e.g. depth sensing with single-photon (SPAD) sensors" },
+    comparison: { label: "Comparison", ph: "e.g. conventional time-of-flight cameras and lidar" },
+    outcome: { label: "Outcomes", ph: "e.g. depth error, frame rate, power use" },
+    design: { label: "Study design", ph: "e.g. experimental evaluations, field trials, benchmarks" },
+    context: { label: "Context", ph: "e.g. outdoor field robotics; industrial and academic settings" },
+    concept: { label: "Concept", ph: "e.g. single-photon depth sensing and how it is evaluated" },
+    sample: { label: "Sample", ph: "e.g. operators and engineers who work with mobile robots" },
+    phenomenon: { label: "Phenomenon of interest", ph: "e.g. trust in autonomous navigation" },
+    evaluation: { label: "Evaluation", ph: "e.g. reported experiences, attitudes, acceptance" },
+    researchType: { label: "Research type", ph: "e.g. qualitative, mixed methods" },
+    exposure: { label: "Exposure", ph: "e.g. long-term exposure to vibration or dust" },
+    setting: { label: "Setting", ph: "e.g. hospital logistics" },
+    perspective: { label: "Perspective", ph: "e.g. nurses and porters who share corridors with robots" },
+  };
+
+  /**
+   * Question frameworks: the starting points written before the search. Optional, registered with
+   * the protocol. `ref` is the GUIDE_LINKS entry that explains the framework.
+   */
+  const PICO_ELEMENTS = [["population", "P"], ["intervention", "I"], ["comparison", "C"], ["outcome", "O"]];
+  const FRAMEWORKS = {
+    none: { label: "None", sub: "Research questions only", elements: [] },
+    pico: { label: "PICO", sub: "Interventions and their effects", elements: PICO_ELEMENTS, ref: "methley" },
+    picos: { label: "PICOS", sub: "PICO plus the study designs to include", elements: [...PICO_ELEMENTS, ["design", "S"]], ref: "methley" },
+    picoc: { label: "PICOC", sub: "PICO plus context; reviews in software engineering and computing", elements: [...PICO_ELEMENTS, ["context", "C"]], ref: "kitchenham" },
+    pcc: { label: "PCC", sub: "Population, concept, context; the JBI framework for scoping reviews", elements: [["population", "P", "Population / participants"], ["concept", "C"], ["context", "C"]], ref: "jbiScoping" },
+    spider: { label: "SPIDER", sub: "Qualitative and mixed-methods research", elements: [["sample", "S"], ["phenomenon", "PI"], ["design", "D"], ["evaluation", "E"], ["researchType", "R"]], ref: "spider" },
+    peo: { label: "PEO", sub: "Exposures and associations, e.g. risk factors", elements: [["population", "P", "Population"], ["exposure", "E"], ["outcome", "O"]], ref: "peo" },
+    spice: { label: "SPICE", sub: "Services, policies and practice", elements: [["setting", "S"], ["perspective", "P"], ["intervention", "I", "Intervention / phenomenon"], ["comparison", "C"], ["evaluation", "E"]], ref: "spice" },
+  };
+
+  /** The fields of a framework: { key, letter, label, ph }. */
+  function frameworkFields(id) {
+    const fw = FRAMEWORKS[id] || FRAMEWORKS.none;
+    return fw.elements.map(([key, letter, label]) => ({ key, letter, label: label || QUESTION_ELEMENTS[key].label, ph: QUESTION_ELEMENTS[key].ph }));
+  }
+
+  /**
+   * Review types. Each names its reporting guideline, a default question framework, and whether
+   * screening waits for a registered protocol (an a-priori protocol is expected for systematic and
+   * scoping reviews and mapping studies, not for a narrative review).
+   */
+  const REVIEW_TYPES = {
+    systematic: {
+      label: "Systematic review", short: "Systematic review", guideline: "PRISMA 2020", framework: "pico", registration: true,
+      blurb: "Answers a focused question with a reproducible search, screening and data extraction. Reported with PRISMA 2020.",
+      steps: { extract: "Data extraction", report: "PRISMA report" }, reportTitle: "PRISMA 2020 report",
+    },
+    scoping: {
+      label: "Scoping review", short: "Scoping review", guideline: "PRISMA-ScR", framework: "pcc", registration: true,
+      blurb: "Maps the evidence on a broad topic: what exists, how it was studied, where the gaps are. JBI method, reported with PRISMA-ScR.",
+      steps: { extract: "Data charting", report: "PRISMA-ScR report" }, reportTitle: "PRISMA-ScR report",
+    },
+    mapping: {
+      label: "Systematic mapping study", short: "Mapping study", guideline: "Petersen et al. 2015", framework: "picoc", registration: true,
+      blurb: "Classifies the research in a field and counts it per category: a map of the field, not a synthesis (Petersen et al. 2015). Common in engineering and computing.",
+      steps: { extract: "Classification", report: "Mapping report" }, reportTitle: "Mapping study report",
+    },
+    narrative: {
+      label: "Literature review (narrative)", short: "Narrative review", guideline: "SANRA", framework: "none", registration: false,
+      blurb: "A narrative review with a recorded method: searches, decisions and reasons are kept, and SANRA rates the result. Screening needs no registered protocol.",
+      steps: { extract: "Data extraction", report: "Report" }, reportTitle: "Literature review report",
+    },
+  };
+
+  function reviewTypeId(config) {
+    const t = config && config.protocol && config.protocol.reviewType;
+    return REVIEW_TYPES[t] ? t : "systematic";
+  }
+
+  function reviewType(config) {
+    return REVIEW_TYPES[reviewTypeId(config)];
+  }
   const REASON_ID = /^(?:IC|EC)\d+$/;
   const RQ_ID = /^RQ\d+$/;
   /** Multi-valued fields: an item can carry several rq= and label= tags. */
@@ -66,27 +138,86 @@
    * Each exclusion mirrors an inclusion, so every exclude has a matching reason. The reviewer edits
    * them before registering. Research questions have no default: the reviewer must write them.
    */
-  const DEFAULT_CRITERIA = {
-    include: [
-      "Addresses at least one of the research questions",
-      "Primary study that reports original results",
-      "Peer-reviewed journal article or full conference paper",
-      "Written in English",
+  const DEFAULT_CRITERIA_BY_TYPE = {
+    systematic: {
+      include: [
+        "Addresses at least one of the research questions",
+        "Primary study that reports original results",
+        "Peer-reviewed journal article or full conference paper",
+        "Written in English",
+      ],
+      exclude: [
+        "Does not address any of the research questions",
+        "Secondary study (review, survey or meta-analysis)",
+        "Not peer-reviewed or not a full paper (preprint, thesis, patent, editorial, abstract only)",
+        "Not written in English",
+      ],
+    },
+    // Scoping reviews take any kind of evidence source, grey literature included (JBI, PRISMA-ScR item 6).
+    scoping: {
+      include: [
+        "Addresses at least one of the research questions (population, concept and context)",
+        "Any type of evidence source: primary study, review, guideline, report or other grey literature",
+        "Written in English",
+      ],
+      exclude: [
+        "Does not address any of the research questions",
+        "Abstract only, with too little detail to chart",
+        "Not written in English",
+      ],
+    },
+    // Mapping studies (Petersen et al. 2015) usually keep full peer-reviewed papers, one per study.
+    mapping: {
+      include: [
+        "Addresses at least one of the research questions",
+        "Peer-reviewed journal article or full conference paper",
+        "Written in English",
+      ],
+      exclude: [
+        "Does not address any of the research questions",
+        "Not peer-reviewed or not a full paper (preprint, thesis, patent, editorial, abstract only)",
+        "Not written in English",
+        "Earlier or shorter version of a study whose fuller paper is included",
+      ],
+    },
+    narrative: {
+      include: [
+        "Addresses at least one of the research questions",
+        "Written in English",
+      ],
+      exclude: [
+        "Does not address any of the research questions",
+        "Not written in English",
+      ],
+    },
+  };
+  const DEFAULT_CRITERIA = DEFAULT_CRITERIA_BY_TYPE.systematic;
+
+  /**
+   * Fields a new review's data form starts with. Mapping studies classify each paper by research
+   * type (Wieringa et al. 2006) and contribution (Petersen et al. 2008); scoping reviews chart the
+   * kind of evidence and its key findings (JBI charting template). The reviewer adapts them.
+   */
+  const DEFAULT_FIELDS_BY_TYPE = {
+    systematic: [],
+    scoping: [
+      { type: "one", name: "Type of evidence source", options: ["Primary research study", "Systematic review", "Other review", "Guideline or policy document", "Report or other grey literature", "Other"], help: "" },
+      { type: "text", name: "Country or setting", options: [], help: "" },
+      { type: "text", name: "Key findings related to the review questions", options: [], help: "" },
     ],
-    exclude: [
-      "Does not address any of the research questions",
-      "Secondary study (review, survey or meta-analysis)",
-      "Not peer-reviewed or not a full paper (preprint, thesis, patent, editorial, abstract only)",
-      "Not written in English",
+    mapping: [
+      { type: "one", name: "Research type", options: ["Validation research", "Evaluation research", "Solution proposal", "Philosophical paper", "Opinion paper", "Experience paper"], help: "Research type facet of Wieringa et al. (2006), as used by Petersen et al. (2008)." },
+      { type: "many", name: "Contribution type", options: ["Tool", "Process", "Method", "Model", "Metric"], help: "Contribution facet of Petersen et al. (2008)." },
     ],
+    narrative: [],
   };
 
   /**
-   * Official PRISMA documents, checked 2026-12-17. PRISMA 2020 is the current reporting guideline
-   * (it replaces PRISMA 2009); PRISMA-P 2015 is the current protocol guideline (an update is listed
-   * as in development). Pages on prisma-statement.org link to the papers and the Word templates.
+   * Official guideline documents, checked 2026-12-21. PRISMA 2020 is the current reporting
+   * guideline for systematic reviews (it replaces PRISMA 2009), PRISMA-ScR (2018) the one for
+   * scoping reviews, PRISMA-P 2015 the one for protocols. DOIs resolve to the publisher's page.
    */
-  const PRISMA_LINKS = {
+  const GUIDE_LINKS = {
     statement: { title: "PRISMA 2020 statement", sub: "Page MJ, et al. BMJ 2021;372:n71", url: "https://www.prisma-statement.org/prisma-2020" },
     checklist: { title: "PRISMA 2020 checklist", sub: "The 27 items to report, and the abstract checklist", url: "https://www.prisma-statement.org/prisma-2020-checklist" },
     elaboration: { title: "PRISMA 2020 explanation and elaboration", sub: "What each item means, with examples · BMJ 2021;372:n160", url: "https://www.prisma-statement.org/prisma-2020-explanation-elaboration" },
@@ -96,41 +227,161 @@
     extensions: { title: "PRISMA extensions", sub: "Scoping reviews, network meta-analysis and others", url: "https://www.prisma-statement.org/extensions" },
     translations: { title: "PRISMA translations", sub: "The statement and checklist in other languages", url: "https://www.prisma-statement.org/translations" },
     equator: { title: "PRISMA on the EQUATOR Network", sub: "Reporting guideline library entry", url: "https://www.equator-network.org/reporting-guidelines/prisma/" },
-    osf: { title: "OSF Registries", sub: "Register the protocol (any field)", url: "https://osf.io/registries" },
-    prospero: { title: "PROSPERO", sub: "Register the protocol (reviews with a health-related outcome)", url: "https://www.crd.york.ac.uk/prospero/" },
+    osf: { title: "OSF Registries", sub: "Register the protocol (any field, any review type)", url: "https://osf.io/registries" },
+    prospero: { title: "PROSPERO", sub: "Register the protocol (systematic reviews with a health-related outcome)", url: "https://www.crd.york.ac.uk/prospero/" },
+    scr: { title: "PRISMA-ScR (scoping reviews)", sub: "22-item checklist · Tricco AC, et al. Ann Intern Med 2018;169:467–73", url: "https://www.prisma-statement.org/scoping" },
+    jbiScoping: { title: "JBI Manual: scoping reviews", sub: "The method, and the PCC framework · JBI Manual for Evidence Synthesis, ch. 10", url: "https://jbi-global-wiki.refined.site/space/MANUAL/355862497/10.+Scoping+reviews" },
+    jbiMethod: { title: "Updated guidance for scoping reviews", sub: "Peters MDJ, et al. JBI Evid Synth 2020;18(10):2119–26", url: "https://doi.org/10.11124/JBIES-20-00167" },
+    jbiProtocol: { title: "Scoping review protocols", sub: "What the protocol contains · Peters MDJ, et al. JBI Evid Synth 2022;20(4):953–68", url: "https://doi.org/10.11124/JBIES-21-00242" },
+    mapping: { title: "Guidelines for systematic mapping studies", sub: "Petersen K, et al. Inf Softw Technol 2015;64:1–18", url: "https://doi.org/10.1016/j.infsof.2015.03.007" },
+    mapping2008: { title: "Systematic mapping studies (original)", sub: "Classification facets · Petersen K, et al. EASE 2008", url: "https://doi.org/10.14236/ewic/EASE2008.8" },
+    kitchenham: { title: "Kitchenham & Charters: SLR guidelines", sub: "Reviews in software engineering, with PICOC · EBSE-2007-01", url: "https://www.elsevier.com/__data/promis_misc/525444systematicreviewsguide.pdf" },
+    wieringa: { title: "Research type classification", sub: "Wieringa R, et al. Requirements Eng 2006;11:102–7", url: "https://doi.org/10.1007/s00766-005-0021-6" },
+    sanra: { title: "SANRA (narrative reviews)", sub: "6-item quality scale · Baethge C, et al. Res Integr Peer Rev 2019;4:5", url: "https://doi.org/10.1186/s41073-019-0064-8" },
+    methley: { title: "PICO, PICOS and SPIDER compared", sub: "Methley AM, et al. BMC Health Serv Res 2014;14:579", url: "https://doi.org/10.1186/s12913-014-0579-0" },
+    spider: { title: "SPIDER", sub: "Cooke A, et al. Qual Health Res 2012;22(10):1435–43", url: "https://doi.org/10.1177/1049732312452938" },
+    spice: { title: "SPICE", sub: "Booth A. Library Hi Tech 2006;24(3):355–68", url: "https://doi.org/10.1108/07378830610692127" },
+    peo: { title: "PEO", sub: "Moola S, et al. Int J Evid Based Healthc 2015;13(3):163–9", url: "https://doi.org/10.1097/XEB.0000000000000064" },
   };
 
-  /** What PRISMA asks at each step of the window, and which documents explain it. */
-  const STEP_GUIDANCE = {
-    protocol: {
-      note: "PRISMA 2020 item 4 (objectives or questions), item 5 (eligibility criteria) and item 24 (registration and protocol). PRISMA-P 2015 lists what the protocol itself should contain.",
-      links: ["protocols", "elaboration", "osf", "prospero"],
+  /** The guideline documents of each review type, first in the Guidance menu. */
+  const TYPE_LINKS = {
+    systematic: ["statement", "checklist", "elaboration", "flowDiagram"],
+    scoping: ["scr", "jbiScoping", "jbiMethod", "jbiProtocol"],
+    mapping: ["mapping", "mapping2008", "kitchenham", "wieringa"],
+    narrative: ["sanra"],
+  };
+
+  /**
+   * What each review type's guideline asks at each step of the window, and which documents explain
+   * it. PRISMA-ScR item numbers follow the published 22-item checklist.
+   */
+  const GUIDANCE = {
+    systematic: {
+      protocol: {
+        note: "PRISMA 2020 item 4 (objectives or questions), item 5 (eligibility criteria) and item 24 (registration and protocol). PRISMA-P 2015 lists what the protocol itself should contain.",
+        links: ["protocols", "elaboration", "osf", "prospero"],
+      },
+      sources: {
+        note: "PRISMA 2020 item 6 (information sources, with the date each was searched) and item 7 (the full search strategy). PRISMA-S details what to report for each search.",
+        links: ["search", "elaboration"],
+      },
+      dedup: {
+        note: "Duplicates removed before screening appear in the identification part of the flow diagram (PRISMA 2020 item 16a).",
+        links: ["flowDiagram", "elaboration"],
+      },
+      ta: {
+        note: "PRISMA 2020 item 8 (selection process): how many reviewers screened each record, whether they worked independently, and any automation tools used.",
+        links: ["elaboration", "checklist"],
+      },
+      ft: {
+        note: "PRISMA 2020 item 8 (selection process) and item 16b: cite reports that seem to meet the criteria but were excluded, and say why.",
+        links: ["elaboration", "checklist"],
+      },
+      extract: {
+        note: "PRISMA 2020 item 9 (data collection process) and item 10 (data items): list and define every outcome (10a) and every other variable (10b) you collect, and say how missing or unclear information was handled. Item 17 reports the characteristics of each included study.",
+        links: ["elaboration", "checklist"],
+      },
+      report: {
+        note: "PRISMA 2020 item 16a: report the results of the search and selection, ideally with this flow diagram. Check the whole report against the 27-item checklist.",
+        links: ["flowDiagram", "checklist", "statement"],
+      },
     },
-    sources: {
-      note: "PRISMA 2020 item 6 (information sources, with the date each was searched) and item 7 (the full search strategy). PRISMA-S details what to report for each search.",
-      links: ["search", "elaboration"],
+    scoping: {
+      protocol: {
+        note: "PRISMA-ScR item 4 (objectives, with the key elements such as population, concept and context), item 5 (protocol and registration) and item 6 (eligibility criteria). The JBI guidance lists what a scoping review protocol contains.",
+        links: ["jbiProtocol", "scr", "jbiScoping", "osf"],
+      },
+      sources: {
+        note: "PRISMA-ScR item 7 (information sources, with the date of the most recent search) and item 8 (the full search strategy for at least one database). Scoping reviews usually search grey literature too. PRISMA-S details what to report for each search.",
+        links: ["scr", "search", "jbiScoping"],
+      },
+      dedup: {
+        note: "Duplicates removed are counted in the flow diagram that PRISMA-ScR item 14 asks for.",
+        links: ["scr", "flowDiagram"],
+      },
+      ta: {
+        note: "PRISMA-ScR item 9 (selection of sources of evidence): how records were screened and checked for eligibility.",
+        links: ["scr", "jbiMethod"],
+      },
+      ft: {
+        note: "PRISMA-ScR item 9 and item 14: the numbers screened, assessed for eligibility and included, with the reasons for exclusion at each stage.",
+        links: ["scr", "jbiMethod"],
+      },
+      extract: {
+        note: "PRISMA-ScR item 10 (data charting process: how the form was piloted, and whether charting was done independently or in duplicate) and item 11 (list and define every variable charted). Critical appraisal is optional in a scoping review (item 12): if you do it, say why and how.",
+        links: ["scr", "jbiScoping"],
+      },
+      report: {
+        note: "PRISMA-ScR item 14 (selection of sources, ideally with a flow diagram), item 15 (characteristics of each source), items 17–18 (charted results and their synthesis). Check the report against the 22-item checklist.",
+        links: ["scr", "flowDiagram"],
+      },
     },
-    dedup: {
-      note: "Duplicates removed before screening appear in the identification part of the flow diagram (PRISMA 2020 item 16a).",
-      links: ["flowDiagram", "elaboration"],
+    mapping: {
+      protocol: {
+        note: "Petersen et al. (2015): define the research questions and the inclusion and exclusion criteria before searching, and record them. Kitchenham & Charters (2007) frame the question with PICOC.",
+        links: ["mapping", "kitchenham", "osf"],
+      },
+      sources: {
+        note: "Report each database with its search string and the date it was run. Petersen et al. (2015) recommend checking the search against a known set of relevant papers and reporting that check.",
+        links: ["mapping", "search"],
+      },
+      dedup: {
+        note: "Report the duplicates removed with the selection numbers; mapping studies often use the PRISMA flow diagram for these.",
+        links: ["mapping", "flowDiagram"],
+      },
+      ta: {
+        note: "Screen titles and abstracts against the criteria. When the abstract leaves it unclear, take the paper on to the full text instead of excluding it.",
+        links: ["mapping"],
+      },
+      ft: {
+        note: "Decide on the full text, citing the criterion of every exclusion, and report the number excluded at each stage.",
+        links: ["mapping"],
+      },
+      extract: {
+        note: "Build the classification scheme from the papers' keywords and abstracts (keywording), then classify every included paper. Common facets are the research type of Wieringa et al. (2006) and the contribution type of Petersen et al. (2008).",
+        links: ["mapping", "mapping2008", "wieringa"],
+      },
+      report: {
+        note: "Present the map: the number of papers per category, per year and per source, with the selection numbers. The charts below are built from the classification.",
+        links: ["mapping", "flowDiagram"],
+      },
     },
-    ta: {
-      note: "PRISMA 2020 item 8 (selection process): how many reviewers screened each record, whether they worked independently, and any automation tools used.",
-      links: ["elaboration", "checklist"],
-    },
-    ft: {
-      note: "PRISMA 2020 item 8 (selection process) and item 16b: cite reports that seem to meet the criteria but were excluded, and say why.",
-      links: ["elaboration", "checklist"],
-    },
-    extract: {
-      note: "PRISMA 2020 item 9 (data collection process) and item 10 (data items): list and define every outcome (10a) and every other variable (10b) you collect, and say how missing or unclear information was handled. Item 17 reports the characteristics of each included study.",
-      links: ["elaboration", "checklist"],
-    },
-    report: {
-      note: "PRISMA 2020 item 16a: report the results of the search and selection, ideally with this flow diagram. Check the whole report against the 27-item checklist.",
-      links: ["flowDiagram", "checklist", "statement"],
+    narrative: {
+      protocol: {
+        note: "A narrative review needs no registered protocol, but SANRA rates its stated aims or questions (item 2) and how the literature search is described (item 3). Write the research questions and the criteria you apply.",
+        links: ["sanra", "osf"],
+      },
+      sources: {
+        note: "SANRA item 3: describe the literature search, with the databases, search terms and inclusion criteria.",
+        links: ["sanra", "search"],
+      },
+      dedup: {
+        note: "Remove duplicates so that each paper is screened once. The counts can still be shown in a flow diagram.",
+        links: ["flowDiagram"],
+      },
+      ta: {
+        note: "Cite a criterion for every include and exclude, so that the selection can be explained in the methods (SANRA item 3).",
+        links: ["sanra"],
+      },
+      ft: {
+        note: "Cite a criterion for every include and exclude on the full text. SANRA item 5 asks that the review's claims rest on appropriate evidence.",
+        links: ["sanra"],
+      },
+      extract: {
+        note: "Record what each paper contributes to the research questions. SANRA item 6 asks that the relevant results be presented.",
+        links: ["sanra"],
+      },
+      report: {
+        note: "Report the searches and the selection numbers; a flow diagram makes a narrative review's selection transparent.",
+        links: ["sanra", "flowDiagram"],
+      },
     },
   };
+
+  function stepGuidance(config, step) {
+    return GUIDANCE[reviewTypeId(config)][step];
+  }
 
   // ---------------------------------------------------------------- tags
 
@@ -443,8 +694,17 @@
 
   // ---------------------------------------------------------------- protocol
 
-  function emptyProtocol() {
+  /**
+   * A new, empty protocol. A protocol without a review type is a systematic review with PICO: every
+   * review made before 1.2.0.
+   */
+  function emptyProtocol(type) {
+    const reviewType = REVIEW_TYPES[type] ? type : "systematic";
+    const framework = REVIEW_TYPES[reviewType].framework;
+    const elements = {};
+    for (const f of frameworkFields(framework)) elements[f.key] = "";
     return {
+      reviewType, framework, elements,
       objective: "", registry: "",
       pico: { p: "", i: "", c: "", o: "" },
       rqs: [], include: [], exclude: [],
@@ -458,7 +718,16 @@
     if (!p || typeof p !== "object") return out;
     out.objective = typeof p.objective === "string" ? p.objective : "";
     out.registry = cleanValue(p.registry);
-    for (const f of PICO_FIELDS) out.pico[f.key] = p.pico && typeof p.pico[f.key] === "string" ? p.pico[f.key] : "";
+    out.reviewType = REVIEW_TYPES[p.reviewType] ? p.reviewType : "systematic";
+    // 1.1.0 and earlier: PICO only, stored as pico { p, i, c, o }
+    const pico = p.pico && typeof p.pico === "object" ? p.pico : {};
+    const src = FRAMEWORKS[p.framework] && p.elements && typeof p.elements === "object"
+      ? p.elements
+      : { population: pico.p, intervention: pico.i, comparison: pico.c, outcome: pico.o };
+    out.framework = FRAMEWORKS[p.framework] ? p.framework : "pico";
+    out.elements = {};
+    for (const f of frameworkFields(out.framework)) out.elements[f.key] = typeof src[f.key] === "string" ? src[f.key] : "";
+    out.pico = picoMirror(out);
     for (const [prefix, key] of Object.entries(PROTOCOL_LISTS)) {
       const re = new RegExp(`^${prefix}\\d+$`);
       const seen = new Set();
@@ -475,10 +744,103 @@
     return out;
   }
 
-  /** New criterion/RQ ID; IDs are never reused once the protocol is registered. */
+  /** New criterion/RQ ID, above every ID used so far; IDs are never reused once the protocol is registered. */
   function nextProtocolId(protocol, prefix) {
-    protocol.seq[prefix] = (protocol.seq[prefix] || 0) + 1;
+    const top = Math.max(0, ...protocol[PROTOCOL_LISTS[prefix]].map((x) => Number(x.id.slice(prefix.length)) || 0));
+    protocol.seq[prefix] = Math.max(protocol.seq[prefix] || 0, top) + 1;
     return `${prefix}${protocol.seq[prefix]}`;
+  }
+
+  /**
+   * The P, I, C and O of the question, also stored as pico { p, i, c, o } so that a copy of the
+   * plugin older than 1.2.0 (another computer, before it updates) keeps them when it saves.
+   */
+  function picoMirror(protocol) {
+    const e = protocol.elements || {};
+    const v = (k) => (typeof e[k] === "string" ? e[k] : "");
+    return { p: v("population"), i: v("intervention"), c: v("comparison"), o: v("outcome") };
+  }
+
+  /** Elements of the question that are filled in, with their framework letter and label. */
+  function filledElements(protocol) {
+    return frameworkFields(protocol.framework).filter((f) => ((protocol.elements || {})[f.key] || "").trim())
+      .map((f) => Object.assign({}, f, { text: protocol.elements[f.key].trim() }));
+  }
+
+  /**
+   * Switch the question framework. Elements both frameworks share (same key) keep their text; the
+   * others are dropped. Returns the labels of the dropped elements that had text.
+   */
+  function setFramework(protocol, id) {
+    if (!FRAMEWORKS[id]) throw new Error(`Unknown question framework: ${id}`);
+    const before = protocol.elements || {};
+    const keep = new Set(frameworkFields(id).map((f) => f.key));
+    const dropped = frameworkFields(protocol.framework).filter((f) => !keep.has(f.key) && (before[f.key] || "").trim()).map((f) => f.label);
+    protocol.framework = id;
+    protocol.elements = {};
+    for (const f of frameworkFields(id)) protocol.elements[f.key] = typeof before[f.key] === "string" ? before[f.key] : "";
+    protocol.pico = picoMirror(protocol);
+    return dropped;
+  }
+
+  /** Data form fields a new review of this type starts with (see DEFAULT_FIELDS_BY_TYPE). */
+  function defaultExtraction(type) {
+    const ex = emptyExtraction();
+    for (const d of DEFAULT_FIELDS_BY_TYPE[type] || []) {
+      const f = addField(ex, d.type, d.name);
+      f.options = cleanOptions(d.options);
+      f.help = d.help || "";
+    }
+    return ex;
+  }
+
+  const sameTexts = (list, texts) => list.length === texts.length && list.every((x, i) => x.text === texts[i]);
+
+  /**
+   * Change the type of a review whose protocol is not registered. What still is the old type's
+   * untouched default (criteria, an empty framework, an unused data form) becomes the new type's.
+   * Returns what changed, for the reviewer: e.g. ["criteria", "framework", "form"].
+   */
+  function applyReviewType(config, type, citedIds) {
+    if (!REVIEW_TYPES[type]) throw new Error(`Unknown review type: ${type}`);
+    const p = config.protocol;
+    const old = reviewTypeId(config);
+    const changed = [];
+    p.reviewType = type;
+    if (old === type) return changed;
+    const cited = new Set(citedIds || []);
+    const oldDefaults = DEFAULT_CRITERIA_BY_TYPE[old];
+    if (!isRegistered(config) && sameTexts(p.include, oldDefaults.include) && sameTexts(p.exclude, oldDefaults.exclude)
+      && ![...p.include, ...p.exclude].some((x) => cited.has(x.id))) {
+      p.include = [];
+      p.exclude = [];
+      p.seq.IC = 0;
+      p.seq.EC = 0;
+      addDefaultCriteria(p, ["include", "exclude"]);
+      changed.push("criteria");
+    }
+    if (p.framework === REVIEW_TYPES[old].framework && !filledElements(p).length && p.framework !== REVIEW_TYPES[type].framework) {
+      setFramework(p, REVIEW_TYPES[type].framework);
+      changed.push("framework");
+    }
+    const ex = config.extraction;
+    const oldFields = DEFAULT_FIELDS_BY_TYPE[old];
+    if (ex && !Object.keys(ex.values).length && !Object.keys(ex.done).length && ex.fields.length === oldFields.length
+      && ex.fields.every((f, i) => f.name === oldFields[i].name && f.type === oldFields[i].type)) {
+      config.extraction = defaultExtraction(type);
+      if (oldFields.length || config.extraction.fields.length) changed.push("form");
+    }
+    return changed;
+  }
+
+  /**
+   * Whether title/abstract and full-text screening are open. Systematic and scoping reviews and
+   * mapping studies wait for the registered protocol; a narrative review only needs research
+   * questions and criteria to cite.
+   */
+  function screeningOpen(config) {
+    if (isRegistered(config)) return true;
+    return !reviewType(config).registration && protocolProblems(config).length === 0;
   }
 
   /** Before registration IDs are kept compact (RQ1..n) so the registered protocol reads cleanly. */
@@ -506,9 +868,9 @@
     return out;
   }
 
-  /** A new protocol: no research questions (the reviewer writes them), default eligibility criteria. */
-  function defaultProtocol() {
-    const p = emptyProtocol();
+  /** A new protocol: no research questions (the reviewer writes them), the type's default eligibility criteria. */
+  function defaultProtocol(type) {
+    const p = emptyProtocol(type);
     addDefaultCriteria(p, ["include", "exclude"]);
     return p;
   }
@@ -522,7 +884,8 @@
     for (const [prefix, key] of [["IC", "include"], ["EC", "exclude"]]) {
       if (!keys.includes(key)) continue;
       const have = new Set(protocol[key].map((x) => x.text.toLowerCase()));
-      for (const text of DEFAULT_CRITERIA[key]) {
+      const defaults = (DEFAULT_CRITERIA_BY_TYPE[protocol.reviewType] || DEFAULT_CRITERIA)[key];
+      for (const text of defaults) {
         if (have.has(text.toLowerCase())) continue;
         protocol[key].push({ id: nextProtocolId(protocol, prefix), text });
         added++;
@@ -533,7 +896,7 @@
 
   /** IDs of criteria still worded exactly as a default, so the reviewer can be reminded to adapt them. */
   function unchangedDefaults(protocol) {
-    const defaults = new Set([...DEFAULT_CRITERIA.include, ...DEFAULT_CRITERIA.exclude].map((t) => t.toLowerCase()));
+    const defaults = new Set(Object.values(DEFAULT_CRITERIA_BY_TYPE).flatMap((d) => [...d.include, ...d.exclude]).map((t) => t.toLowerCase()));
     return [...protocol.include, ...protocol.exclude].filter((x) => defaults.has(x.text.toLowerCase())).map((x) => x.id);
   }
 
@@ -542,10 +905,17 @@
     const out = [];
     if ((before.objective || "").trim() !== (after.objective || "").trim()) out.push("Objective changed");
     if ((before.registry || "") !== (after.registry || "")) out.push("Registration ID changed");
-    for (const f of PICO_FIELDS) {
-      const a = ((before.pico || {})[f.key] || "").trim();
-      const b = ((after.pico || {})[f.key] || "").trim();
-      if (a !== b) out.push(`PICO ${f.letter} ${a ? (b ? "changed" : "removed") : "added"}`);
+    const typeOf = (p) => (REVIEW_TYPES[p.reviewType] ? p.reviewType : "systematic");
+    if (typeOf(before) !== typeOf(after)) out.push(`Review type changed from ${REVIEW_TYPES[typeOf(before)].label} to ${REVIEW_TYPES[typeOf(after)].label}`);
+    const fwOf = (p) => (FRAMEWORKS[p.framework] ? p.framework : "pico");
+    if (fwOf(before) !== fwOf(after)) out.push(`Question framework changed from ${FRAMEWORKS[fwOf(before)].label} to ${FRAMEWORKS[fwOf(after)].label}`);
+    const fw = FRAMEWORKS[fwOf(after)].label;
+    const fields = new Map();
+    for (const f of [...frameworkFields(fwOf(before)), ...frameworkFields(fwOf(after))]) if (!fields.has(f.key)) fields.set(f.key, f);
+    for (const f of fields.values()) {
+      const a = ((before.elements || {})[f.key] || "").trim();
+      const b = ((after.elements || {})[f.key] || "").trim();
+      if (a !== b) out.push(`${fw} ${f.letter} (${f.label}) ${a ? (b ? "changed" : "removed") : "added"}`);
     }
     for (const key of Object.values(PROTOCOL_LISTS)) {
       const a = new Map(before[key].map((x) => [x.id, x.text]));
@@ -1113,7 +1483,11 @@
     const reports = main.included + other.included;
     const included = { reports, studies: studies.size + reportsWithoutStudy };
 
-    if (!isRegistered(config)) warnings.push("The protocol (research questions and eligibility criteria) is not registered yet; screening is locked until it is.");
+    if (!screeningOpen(config)) {
+      warnings.push(reviewType(config).registration
+        ? "The protocol (research questions and eligibility criteria) is not registered yet; screening is locked until it is."
+        : "The protocol needs at least one research question, one inclusion and one exclusion criterion; screening is locked until it has them.");
+    }
     if (main.uncountedMerges) warnings.push(`${main.uncountedMerges} merge(s) done in Zotero are not counted as duplicates: the merged-away copies are no longer in the trash, so the plugin cannot tell whether they came from this review's searches. Count them on the Deduplication step if they did.`);
     if (dupOnMerged) warnings.push(`${dupOnMerged} merged record(s) still carry the duplicate tag of a merged-away copy, so they are left out of screening. Clear it on the Deduplication step.`);
     if (unassigned) warnings.push(`${unassigned} record(s) have no source (not in any source subcollection / empty "Library Catalog").`);
@@ -1128,7 +1502,7 @@
     if (other.flagged) warnings.push(`${other.flagged} other-methods record(s) are tagged as removed/duplicate and left out of that column.`);
     if (conflicts) warnings.push(`${conflicts} record(s) carry conflicting PRISMA tags (e.g. two "ta=" values); the last one read wins — clean them up.`);
 
-    const complete = isRegistered(config) && !main.taUndecided && !main.taMaybe && !ftOpen
+    const complete = screeningOpen(config) && !main.taUndecided && !main.taMaybe && !ftOpen
       && !ftExcludeNoReason && !reasonIssues.missing && !reasonIssues.unknown && !reasonIssues["wrong-kind"];
     const extraction = config.extraction && config.extraction.fields.length ? extractionProgress(config, records) : null;
     return { main, other, included, warnings, complete, reasonIssues, labels: labelSummary(records, config), extraction, totalRecords: records.length };
@@ -1425,7 +1799,7 @@
       .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
   }
 
-  function defaultConfig({ name, code, collectionKey }) {
+  function defaultConfig({ name, code, collectionKey, reviewType: type }) {
     const now = new Date().toISOString();
     return {
       schema: SCHEMA,
@@ -1436,12 +1810,12 @@
       sourceMode: collectionKey ? "subcollection" : "libraryCatalog",
       singleSource: "",
       sources: {},
-      protocol: defaultProtocol(),
+      protocol: defaultProtocol(type),
       highlight: { include: [], exclude: [] },
       labels: [],
       merged: {},
       notDuplicates: [],
-      extraction: emptyExtraction(),
+      extraction: defaultExtraction(type),
       searches: [],
       searchSeq: 0,
       created: now,
@@ -1520,17 +1894,18 @@
   function renderReviewNote(config, flow) {
     const parts = [];
     parts.push(`<h1>Literature review: ${escapeHTML(config.name)}</h1>`);
-    parts.push(`<p>Review code <b>${escapeHTML(config.code)}</b>. Decisions are stored as tags <code>prisma:${escapeHTML(config.code)}:…</code>. Managed by the Literature Review plugin for Zotero (zotero-literature-review), following PRISMA 2020.</p>`);
+    const type = reviewType(config);
+    parts.push(`<p>${escapeHTML(type.label)}, review code <b>${escapeHTML(config.code)}</b>. Decisions are stored as tags <code>prisma:${escapeHTML(config.code)}:…</code>. Managed by the Literature Review plugin for Zotero (zotero-literature-review), following ${escapeHTML(type.guideline)}.</p>`);
     const p = config.protocol;
     if (p) {
       parts.push(`<h2>Protocol</h2><p>${p.registeredAt
         ? `Registered ${escapeHTML(p.registeredAt.slice(0, 10))}${p.registry ? ` (${escapeHTML(p.registry)})` : ""}.`
-        : "<b>Draft — not registered.</b>"}</p>`);
+        : type.registration ? "<b>Draft — not registered.</b>" : "Not registered (not required for this review type)."}</p>`);
       if (p.objective.trim()) parts.push(`<p><b>Objective.</b> ${escapeHTML(p.objective.trim())}</p>`);
-      const pico = PICO_FIELDS.filter((f) => (p.pico[f.key] || "").trim());
-      if (pico.length) {
-        parts.push("<h3>PICO</h3><ul>");
-        for (const f of pico) parts.push(`<li><b>${f.letter}</b> (${escapeHTML(f.label)}) ${escapeHTML(p.pico[f.key].trim())}</li>`);
+      const elements = filledElements(p);
+      if (elements.length) {
+        parts.push(`<h3>${escapeHTML(FRAMEWORKS[p.framework].label)}</h3><ul>`);
+        for (const f of elements) parts.push(`<li><b>${f.letter}</b> (${escapeHTML(f.label)}) ${escapeHTML(f.text)}</li>`);
         parts.push("</ul>");
       }
       const list = (title, xs) => {
@@ -1581,6 +1956,7 @@
       }
     }
     parts.push("<p><i>Configuration (do not edit the block below):</i></p>");
+    if (config.protocol && config.protocol.elements) config.protocol.pico = picoMirror(config.protocol);
     parts.push(`<pre>${escapeHTML(NOTE_MARKER + " " + JSON.stringify(config))}</pre>`);
     return `<div data-schema-version="9">${parts.join("")}</div>`;
   }
@@ -1604,11 +1980,14 @@
   /** Plain-text protocol (Markdown), for the paper's methods section or a registry form. */
   function protocolMarkdown(config) {
     const p = config.protocol;
+    const type = reviewType(config);
     const L = [`# ${config.name}: review protocol`, ""];
-    L.push(p.registeredAt ? `Registered: ${p.registeredAt.slice(0, 10)}${p.registry ? ` (${p.registry})` : ""}` : "Status: draft (not registered)", "");
+    L.push(`Review type: ${type.label} (reported with ${type.guideline})`, "");
+    L.push(p.registeredAt ? `Registered: ${p.registeredAt.slice(0, 10)}${p.registry ? ` (${p.registry})` : ""}`
+      : type.registration ? "Status: draft (not registered)" : "Status: not registered (not required for this review type)", "");
     if (p.objective.trim()) L.push("## Objective", "", p.objective.trim(), "");
-    const pico = PICO_FIELDS.filter((f) => (p.pico[f.key] || "").trim());
-    if (pico.length) L.push("## PICO", "", ...pico.map((f) => `- **${f.letter}** (${f.label}): ${p.pico[f.key].trim()}`), "");
+    const elements = filledElements(p);
+    if (elements.length) L.push(`## Question (${FRAMEWORKS[p.framework].label})`, "", ...elements.map((f) => `- **${f.letter}** (${f.label}): ${f.text}`), "");
     const list = (title, xs) => { if (xs.length) L.push(`## ${title}`, "", ...xs.map((x) => `- **${x.id}** ${x.text}`), ""); };
     list("Research questions", p.rqs);
     list("Inclusion criteria", p.include);
@@ -1616,7 +1995,7 @@
     if ((config.labels || []).length) L.push("## Labels (not part of the registered protocol)", "", ...config.labels.map((x) => `- ${x}`), "");
     const fields = (config.extraction && config.extraction.fields) || [];
     if (fields.length) {
-      L.push("## Data extraction form (not part of the registered protocol)", "", ...fields.map((f) =>
+      L.push(`## ${type.steps.extract} form (not part of the registered protocol)`, "", ...fields.map((f) =>
         `- **${f.id}** ${f.name || "(unnamed)"}: ${EXTRACTION_TYPES[f.type].label.toLowerCase()}${f.options.length ? ` (${f.options.join(" / ")})` : ""}${f.help ? `. ${f.help}` : ""}`), "");
     }
     const searches = config.searches || [];
@@ -1637,11 +2016,13 @@
 
   return {
     TAG_ROOT, NOTE_MARKER, SOURCE_TYPES, SOURCE_MODES, MAIN_TYPES, TA_VALUES, FT_VALUES, FLAGS, UNASSIGNED, NO_REASON,
-    DEFAULT_FT_REASONS, PROTOCOL_LISTS, DEFAULT_CRITERIA, PRISMA_LINKS, STEP_GUIDANCE, MULTI_KEYS,
+    DEFAULT_FT_REASONS, PROTOCOL_LISTS, DEFAULT_CRITERIA, DEFAULT_CRITERIA_BY_TYPE, DEFAULT_FIELDS_BY_TYPE, GUIDE_LINKS, TYPE_LINKS, GUIDANCE, MULTI_KEYS,
+    REVIEW_TYPES, FRAMEWORKS, QUESTION_ELEMENTS, frameworkFields, reviewTypeId, reviewType, stepGuidance,
+    picoMirror, filledElements, setFramework, defaultExtraction, applyReviewType, screeningOpen,
     reasonList, reasonValue, criterion, reasonLabel, reasonKind, reasonProblem,
     emptyProtocol, defaultProtocol, addDefaultCriteria, unchangedDefaults, normalizeProtocol, nextProtocolId, renumberDraft, isRegistered, protocolProblems, protocolDiff, protocolMarkdown,
     tagPrefix, isValidCode, slugCode, parseDecision, emptyDecision, tagEdits, reviewCodes, columnCell,
-    PICO_FIELDS, normalizeSearches, addSearch, addSearchFile, sourceSearches, sourceDoc, syncSearchDocs,
+    normalizeSearches, addSearch, addSearchFile, sourceSearches, sourceDoc, syncSearchDocs,
     normDOI, extractPMID, extractDOIFromExtra, normTitle, parseYear,
     findDuplicateGroups,
     cleanLabel, normalizeLabels, syncLabels, isIncludedReport, labelSummary,

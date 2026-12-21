@@ -2,6 +2,22 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-21
+
+### Added
+- **Review types.** A review is a *systematic review* (PRISMA 2020), a *scoping review* (PRISMA-ScR, JBI method), a *systematic mapping study* (Petersen et al. 2015) or a *literature review (narrative)* (SANRA). It is chosen on four cards when the review starts and can be changed on the Protocol step until the protocol is registered; after that, a change is an amendment.
+- **Question frameworks**: PICO, PICOS, PICOC, PCC, SPIDER, PEO, SPICE, or none. Each type starts with its usual one (PICO, PCC, PICOC, none). Switching keeps the elements both frameworks share and asks before dropping one with text. The elements are filled in on the create form or the Protocol step, registered with the protocol, listed in the review note and the exported protocol, and recorded in amendments.
+- **Defaults per type**: inclusion and exclusion criteria for each type; a scoping review's data form starts with *Type of evidence source*, *Country or setting* and *Key findings*; a mapping study's with the research type (Wieringa et al. 2006) and contribution type (Petersen et al. 2008) facets. Changing the type replaces only what is still an untouched default.
+- **Guidance per type**: every step's guidance panel cites the review type's guideline (PRISMA-ScR items 1–22, the mapping-study steps, SANRA items), and the **Guidance** menu lists that guideline first, then the question framework's paper, protocol registration and the other types' guidelines. New links: PRISMA-ScR, the JBI Manual chapter on scoping reviews, JBI scoping guidance (2020) and protocol guidance (2022), Petersen et al. 2015 and 2008, Kitchenham & Charters 2007, Wieringa et al. 2006, SANRA, and the PICO/PICOS/SPIDER, SPIDER, PEO and SPICE papers. All DOIs checked against Crossref.
+- Step names follow the type: *Data charting* (scoping), *Classification* (mapping); the report is the *PRISMA-ScR report*, *Mapping report* or *Report*.
+
+### Changed
+- **Screening lock per type**: systematic and scoping reviews and mapping studies still screen only after registering the protocol; a narrative review screens once the protocol has a research question, an inclusion and an exclusion criterion (in the window and in the item menu). Registering stays available and freezes the protocol.
+- The data form opens in its designer until there is an included report, so a new review's default fields can be adapted first.
+- Research questions that records carry can no longer be removed from the protocol, like cited criteria: reword them instead.
+- The protocol is stored with its type, framework and elements. The P, I, C and O are also kept as before, so a copy of 1.1.0 on another computer keeps them when it saves. Reviews made before 1.2.0 open as systematic reviews with PICO.
+- Because a narrative review can cite criteria before registering, draft IDs (RQ1…, IC1…, EC1…) are renumbered only while nothing cites an ID of that list; after that a new item always gets a new ID.
+
 ## [1.1.0] - 2026-12-21
 
 ### Changed
@@ -75,6 +91,7 @@ First stable release: the full PRISMA 2020 pipeline from protocol to data extrac
 ### Added
 - First version: sources from subcollections or the Library Catalog field, deduplication (DOI, PMID, title + year), title/abstract and full-text screening, PRISMA 2020 flow diagram (SVG), decision log CSV, counts JSON, review note.
 
+[1.2.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.0
 [1.1.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.1.0
 [1.0.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.0.0
 [0.3.1]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v0.3.1
