@@ -21,7 +21,7 @@ Keep logic that can be tested without Zotero in `core.js`, and cover it in `test
 node --test test/core.test.js
 ```
 
-The integration test starts a real Zotero 10, headless, with a throwaway profile and data folder, and drives the review window:
+The integration test starts a real Zotero 10 or 11, headless, with a throwaway profile and data folder, and drives the review window:
 
 ```bash
 ZOTERO=/path/to/Zotero_linux-x86_64/zotero test/integration/run.sh

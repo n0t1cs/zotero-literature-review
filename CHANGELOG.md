@@ -2,6 +2,16 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-28
+
+### Fixed
+- **Zotero 11 support.** Zotero 11.0 switched the plugin off as incompatible, because it declared Zotero 10.0.x only. It now declares Zotero 10 and 11 (`11.*`, the value Zotero asks for).
+- Menu commands looked up the window they were clicked in through `ownerGlobal`, which Firefox 153 (the platform of Zotero 11) renamed to `documentGlobal`. On Zotero 11 they fell back to the most recent main window, and their prompts had no parent window.
+- The plugin's own scripts are loaded with `allowUnsafeURL`, which Firefox 153 requires for scripts inside an installed `.xpi`. Zotero 11 still permits them through a setting it plans to remove; without the option the plugin would stop loading then.
+
+### Tests
+- The integration test opens a review from the Tools menu the way a click does, so menus rendered by Zotero's MenuManager are covered.
+
 ## [1.2.0] - 2026-12-21
 
 ### Added
@@ -91,6 +101,7 @@ First stable release: the full PRISMA 2020 pipeline from protocol to data extrac
 ### Added
 - First version: sources from subcollections or the Library Catalog field, deduplication (DOI, PMID, title + year), title/abstract and full-text screening, PRISMA 2020 flow diagram (SVG), decision log CSV, counts JSON, review note.
 
+[1.2.1]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.1
 [1.2.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.0
 [1.1.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.1.0
 [1.0.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.0.0

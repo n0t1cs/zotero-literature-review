@@ -1,4 +1,4 @@
-# Literature Review for Zotero 10
+# Literature Review for Zotero 10 and 11
 
 [![CI](https://github.com/n0t1cs/zotero-literature-review/actions/workflows/ci.yml/badge.svg)](https://github.com/n0t1cs/zotero-literature-review/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -16,7 +16,7 @@ Every type runs the same pipeline: protocol (question framework, research questi
 
 Start from an **empty collection** and import each database's export in the review window, or start from a collection that already holds your searches: its subcollections are proposed as sources for you to check.
 
-Tested against Zotero 10.0.11: 32 unit tests, a 146-check integration test that runs inside a real, headless Zotero, and an update-without-restart test.
+Tested against Zotero 11.0 (versions up to 1.2.0 against Zotero 10.0.11): 32 unit tests, a 149-check integration test that runs inside a real, headless Zotero, and an update-without-restart test.
 
 *Formerly "PRISMA Review Pipeline" (`n0t1cs/zotero-prisma`). Installed copies update to the new name by themselves; reviews and their `prisma:` tags are unchanged.*
 
@@ -42,7 +42,7 @@ The review window opens maximized. Every step uses the full width: the main colu
 1. Download `zotero-literature-review-<version>.xpi` from the [latest release](https://github.com/n0t1cs/zotero-literature-review/releases/latest).
 2. Zotero → Tools → Plugins → gear icon → *Install Plugin From File…* → pick the `.xpi`.
 
-Zotero then updates the plugin by itself when a new release is published. The plugin is limited to Zotero 10.0.x (`strict_max_version` in `manifest.json`); a new Zotero major version needs a plugin release that raises it.
+Zotero then updates the plugin by itself when a new release is published. The plugin runs on Zotero 10 and 11 (`strict_min_version` and `strict_max_version` in `manifest.json`); a new Zotero major version needs a plugin release that raises the maximum.
 
 To build from source instead: `./build.sh` → `build/zotero-literature-review-<version>.xpi` (needs Node.js and `zip`).
 

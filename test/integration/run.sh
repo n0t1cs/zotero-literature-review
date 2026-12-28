@@ -35,7 +35,7 @@ user_pref("app.update.enabled", false);
 user_pref("extensions.update.enabled", false);
 PREFS
 cat > "$work/selftest/manifest.json" <<'JSON'
-{"manifest_version":2,"name":"PRISMA selftest","version":"1.0","applications":{"zotero":{"id":"zprisma-selftest@plugin.local","update_url":"https://example.invalid/u.json","strict_min_version":"9.999","strict_max_version":"10.0.*"}}}
+{"manifest_version":2,"name":"PRISMA selftest","version":"1.0","applications":{"zotero":{"id":"zprisma-selftest@plugin.local","update_url":"https://example.invalid/u.json","strict_min_version":"9.999","strict_max_version":"11.*"}}}
 JSON
 plugin_uri="file://$plugin/"
 [ "${1:-}" = "--xpi" ] && plugin_uri="jar:file://$work/profile/extensions/$addon_id.xpi!/"

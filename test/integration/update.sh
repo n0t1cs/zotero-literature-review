@@ -48,7 +48,7 @@ user_pref("app.update.enabled", false);
 user_pref("extensions.update.enabled", false);
 PREFS
 cat > "$work/selftest/manifest.json" <<'JSON'
-{"manifest_version":2,"name":"PRISMA update test","version":"1.0","applications":{"zotero":{"id":"zprisma-update-test@plugin.local","update_url":"https://example.invalid/u.json","strict_min_version":"9.999","strict_max_version":"10.0.*"}}}
+{"manifest_version":2,"name":"PRISMA update test","version":"1.0","applications":{"zotero":{"id":"zprisma-update-test@plugin.local","update_url":"https://example.invalid/u.json","strict_min_version":"9.999","strict_max_version":"11.*"}}}
 JSON
 sed -e "s#@OUT@#$work/result.json#" -e "s#@OLD@#$work/old.xpi#" -e "s#@NEW@#$work/new.xpi#" \
   "$here/update-selftest.js" > "$work/selftest/bootstrap.js"

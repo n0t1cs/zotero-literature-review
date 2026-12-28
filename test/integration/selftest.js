@@ -888,6 +888,29 @@ async function run() {
     const shown = view && view._getColumns ? view._getColumns().find((c) => c.dataKey === pcol.dataKey) : null;
     ok("the column is shown by default in a collection", shown && !shown.hidden, shown && { hidden: shown.hidden });
   }
+
+  // Menus, as a click runs them: Zotero renders plugin menus through MenuManager when the popup
+  // opens, and Zotero 11 (Firefox 153) renamed Node.ownerGlobal, which the commands used.
+  {
+    for (const w of Services.wm.getEnumerator("zotero:prisma-review")) w.close();
+    await Zotero.Promise.delay(300);
+    await win.ZoteroPane.collectionsView.selectCollection(root.id);
+    await Zotero.Promise.delay(600);
+    const popup = win.document.getElementById("menu_ToolsPopup");
+    popup.dispatchEvent(new win.Event("popupshowing"));
+    const mi = await waitFor(() => popup.querySelector('menuitem[data-l10n-id="zprisma-menu-tools"]'), 5000, "Tools menu item").catch(() => null);
+    ok("the Tools menu shows the plugin's items", !!mi && !!popup.querySelector('menuitem[data-l10n-id="zprisma-menu-new-review"]'));
+    if (mi) {
+      ok("a menu item finds its window (documentGlobal on Zotero 11, ownerGlobal before)",
+        (mi.documentGlobal || mi.ownerGlobal) === win, { documentGlobal: typeof mi.documentGlobal, ownerGlobal: typeof mi.ownerGlobal });
+      mi.doCommand();
+      const key = `${libraryID}/${root.key}`;
+      const opened = await waitFor(() => [...Services.wm.getEnumerator("zotero:prisma-review")].find((w) => w.prismaScopeKey === key), 10000, "review window").catch(() => null);
+      ok('Tools → "Literature Review for Selected Collection…" opens its review', !!opened);
+      if (opened) opened.close();
+    }
+    popup.dispatchEvent(new win.Event("popuphidden"));
+  }
   await IOUtils.remove(tmp, { recursive: true }).catch(() => {});
 
   R.consoleErrors = consoleErrors;

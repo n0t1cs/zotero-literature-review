@@ -36,8 +36,12 @@ async function startup({ id, version, rootURI }) {
   ]);
   REVIEW_URL = `chrome://${chromePackage}/content/review.xhtml`;
 
-  Services.scriptloader.loadSubScript(rootURI + "content/core.js");
-  Services.scriptloader.loadSubScript(rootURI + "content/adapter.js");
+  // Installed plugins live in jar:file: URIs, which Firefox 153 (Zotero 11) refuses to load as
+  // subscripts unless allowUnsafeURL is set: Zotero only permits them today through a pref it plans
+  // to remove. The option is ignored by older platforms.
+  for (const file of ["content/core.js", "content/adapter.js"]) {
+    Services.scriptloader.loadSubScriptWithOptions(rootURI + file, { allowUnsafeURL: true });
+  }
   Adapter = createPrismaAdapter(Zotero, PrismaCore);
 
   Zotero.PrismaPipeline = {
@@ -315,6 +319,13 @@ async function newReview(window, rows) {
   openReview(window, libraryID, coll.key);
 }
 
+/** The window a menu command came from. Firefox 153 (Zotero 11) renamed ownerGlobal to documentGlobal. */
+function eventWindow(event) {
+  const t = event && event.target;
+  return (t && (t.documentGlobal || t.ownerGlobal || (t.ownerDocument && t.ownerDocument.defaultView)))
+    || Zotero.getMainWindow();
+}
+
 function openFromRows(rows, window) {
   const scope = singleScopeRow(rows);
   if (scope) openReview(window, scope.libraryID, scope.collectionKey);
@@ -391,12 +402,12 @@ function registerMenus() {
       menuType: "menuitem",
       l10nID: "zprisma-menu-open-review",
       onShowing: (event, context) => context.setVisible(!!singleScopeRow(context.collectionTreeRows)),
-      onCommand: (event, context) => openFromRows(context.collectionTreeRows, event.target.ownerGlobal),
+      onCommand: (event, context) => openFromRows(context.collectionTreeRows, eventWindow(event)),
     }, {
       menuType: "menuitem",
       l10nID: "zprisma-menu-new-review",
       onShowing: (event, context) => context.setVisible(!!singleScopeRow(context.collectionTreeRows)),
-      onCommand: (event, context) => { newReview(event.target.ownerGlobal, context.collectionTreeRows).catch((e) => Zotero.logError(e)); },
+      onCommand: (event, context) => { newReview(eventWindow(event), context.collectionTreeRows).catch((e) => Zotero.logError(e)); },
     }],
   }));
 
@@ -407,11 +418,11 @@ function registerMenus() {
     menus: [{
       menuType: "menuitem",
       l10nID: "zprisma-menu-new-review",
-      onCommand: (event) => { newReview(event.target.ownerGlobal, null).catch((e) => Zotero.logError(e)); },
+      onCommand: (event) => { newReview(eventWindow(event), null).catch((e) => Zotero.logError(e)); },
     }, {
       menuType: "menuitem",
       l10nID: "zprisma-menu-tools",
-      onCommand: (event) => openForSelection(event.target.ownerGlobal),
+      onCommand: (event) => openForSelection(eventWindow(event)),
     }],
   }));
 
@@ -451,7 +462,7 @@ function registerMenus() {
           l10nID: "zprisma-menu-open-review",
           onCommand: (event, context) => {
             const r = cachedReviewForRows(context.collectionTreeRows);
-            if (r) openReview(event.target.ownerGlobal, r.libraryID, r.config.collectionKey);
+            if (r) openReview(eventWindow(event), r.libraryID, r.config.collectionKey);
           },
         },
       ],
