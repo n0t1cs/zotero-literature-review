@@ -2,6 +2,14 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.3] - 2026-12-28
+
+### Added
+- **`R` then `1–9` marks the research questions** a record answers, in title/abstract and full-text screening. `R` numbers the questions in the record's *Answers* box; each number ticks or unticks one, saved at once; `R` or `Esc` goes back. With the inclusion or exclusion picker open, `Enter` then confirms the decision after the ticks are saved, so `I 1 2 R 1 3 Enter` includes the record citing IC1 and IC2, marks RQ1 and RQ3, and opens the next record.
+
+### Changed
+- `R` no longer excludes (it was a second key for `E`).
+
 ## [1.2.2] - 2026-12-28
 
 ### Added
@@ -110,6 +118,7 @@ First stable release: the full PRISMA 2020 pipeline from protocol to data extrac
 ### Added
 - First version: sources from subcollections or the Library Catalog field, deduplication (DOI, PMID, title + year), title/abstract and full-text screening, PRISMA 2020 flow diagram (SVG), decision log CSV, counts JSON, review note.
 
+[1.2.3]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.3
 [1.2.2]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.2
 [1.2.1]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.1
 [1.2.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.0

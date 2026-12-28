@@ -1005,6 +1005,79 @@ async function run() {
       { asked, log: pdfLog[0] });
     fw.close();
   }
+
+  // R + 1–9: the number keys tick the research questions the record answers
+  {
+    const kc = await mkColl("Keys test");
+    const kItems = [];
+    for (const t of ["Keys record A", "Keys record B", "Keys record C"]) kItems.push(await mkItem(t, { colls: [kc] }));
+    const kCfg = Core.normalizeConfig(Object.assign(Core.defaultConfig({ name: "Keys test", code: "kt", collectionKey: kc.key }), {
+      sourceMode: "single", singleSource: "Scopus",
+      protocol: {
+        objective: "Keys",
+        rqs: [{ id: "RQ1", text: "First question" }, { id: "RQ2", text: "Second question" }, { id: "RQ3", text: "Third question" }],
+        include: [{ id: "IC1", text: "Primary study" }, { id: "IC2", text: "Relevant outcome" }],
+        exclude: [{ id: "EC1", text: "Not primary" }],
+        registeredAt: new Date().toISOString(),
+      },
+    }));
+    await A.saveReview(libraryID, kCfg, null, null);
+    const kw = Zotero.PrismaPipeline.openReview(win, libraryID, kc.key);
+    await waitFor(() => kw.document && kw.document.querySelector('#steps button[data-tab="ta"]'), 15000, "keys review");
+    kw.document.querySelector('#steps button[data-tab="ta"]').click();
+    await waitFor(() => kw.document.querySelector("#detail-ta .tagbox"), 8000, "keys detail");
+    const kpress = (k) => kw.document.dispatchEvent(new kw.KeyboardEvent("keydown", { key: k, bubbles: true }));
+    const tagsOfK = (it) => it.getTags().map((t) => t.tag).filter((t) => t.startsWith("prisma:kt:")).sort();
+    const first = Number(kw.document.querySelector("#list-ta .rec.current").dataset.id);
+    const itA = Zotero.Items.get(first);
+    // I, 1, R, 1, 3, Enter
+    kpress("i");
+    await Zotero.Promise.delay(200);
+    kpress("1");
+    await Zotero.Promise.delay(150);
+    kpress("r");
+    await Zotero.Promise.delay(200);
+    const modeOn = kw.document.querySelector("#detail-ta .tagbox.rq-keys");
+    const numbers = modeOn ? [...modeOn.querySelectorAll(".tg.rq kbd")].map((x) => x.textContent).join() : "";
+    ok("R numbers the research questions and dims the open criteria picker", !!modeOn && numbers === "1,2,3"
+      && !!kw.document.querySelector(".picker.include.dimmed"), { numbers });
+    kpress("1");
+    kpress("3");
+    kpress("Enter");
+    await waitFor(() => tagsOfK(itA).includes("prisma:kt:ta=include"), 8000, "include after R").catch(() => {});
+    await Zotero.Promise.delay(400);
+    ok("I 1 R 1 3 Enter: included citing IC1, answering RQ1 and RQ3",
+      JSON.stringify(tagsOfK(itA)) === JSON.stringify(["prisma:kt:rq=RQ1", "prisma:kt:rq=RQ3", "prisma:kt:ta-reason=IC1", "prisma:kt:ta=include"]), tagsOfK(itA));
+    const second = Number((kw.document.querySelector("#list-ta .rec.current") || { dataset: {} }).dataset.id);
+    ok("…then the next record opens, with the number keys back on the criteria", second && second !== first
+      && !kw.document.querySelector("#detail-ta .tagbox.rq-keys"), { first, second });
+    // R, 2, Esc without a decision: only the research question; R no longer excludes
+    const itB = Zotero.Items.get(second);
+    kpress("r");
+    await Zotero.Promise.delay(150);
+    kpress("2");
+    await waitFor(() => tagsOfK(itB).includes("prisma:kt:rq=RQ2"), 5000, "RQ2 by key").catch(() => {});
+    kpress("Escape");
+    await Zotero.Promise.delay(300);
+    ok("R 2 Esc ticks RQ2 and decides nothing", JSON.stringify(tagsOfK(itB)) === JSON.stringify(["prisma:kt:rq=RQ2"])
+      && !kw.document.querySelector("#detail-ta .tagbox.rq-keys") && !kw.document.querySelector(".picker"), tagsOfK(itB));
+    // with the include picker open: R 2 R back to criteria, 2 ticks IC2; the same key again unticks
+    kpress("i");
+    await Zotero.Promise.delay(200);
+    kpress("r");
+    await Zotero.Promise.delay(150);
+    kpress("2");
+    await waitFor(() => !tagsOfK(itB).includes("prisma:kt:rq=RQ2"), 5000, "RQ2 untick").catch(() => {});
+    kpress("r");
+    await Zotero.Promise.delay(150);
+    kpress("2");
+    await Zotero.Promise.delay(200);
+    const picked = [...kw.document.querySelectorAll(".picker .opt.on .opt-id")].map((x) => x.textContent).join();
+    ok("in the picker, R 2 unticks RQ2 and R goes back: 2 then ticks IC2", picked === "IC2" && !tagsOfK(itB).some((t) => /rq=/.test(t))
+      && !tagsOfK(itB).some((t) => /ta=/.test(t)), { picked, tags: tagsOfK(itB) });
+    kpress("Escape");
+    kw.close();
+  }
   await IOUtils.remove(tmp, { recursive: true }).catch(() => {});
 
   R.consoleErrors = consoleErrors;

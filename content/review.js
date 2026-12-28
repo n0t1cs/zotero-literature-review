@@ -29,6 +29,8 @@ function stepLabel(id) {
 const newView = () => ({
   filter: "undecided", reason: null, keyword: null, source: null, tag: null, query: "", sort: "title",
   current: null, order: [], limit: 500, autoAdvance: true, picker: null,
+  // R: the number keys tick the research questions the current record answers, instead of criteria
+  rqKeys: false,
 });
 
 const S = {
@@ -1301,6 +1303,51 @@ async function removeLabel(name) {
   toast(`Label “${name}” removed.`);
 }
 
+/** R: switch the number keys to the research questions of the current record, or back. */
+function setRqKeys(stage, on) {
+  const v = S.view[stage];
+  const r = v.current != null ? S.byId.get(v.current) : null;
+  if (on) {
+    if (!r) return;
+    if (!S.config.protocol.rqs.length) {
+      toast("The protocol has no research questions.", { kind: "err" });
+      return;
+    }
+    if (!S.editable || Core.removedAs(r.decision)) {
+      toast(S.editable ? "This record was removed before screening." : "This library is read-only.", { kind: "err" });
+      return;
+    }
+  }
+  if (!!v.rqKeys === !!on) return;
+  v.rqKeys = !!on;
+  renderDetail(stage);
+  if (on) {
+    const box = $(`detail-${stage}`) && $(`detail-${stage}`).querySelector(".tagbox");
+    if (box) box.scrollIntoView({ block: "nearest" });
+  }
+}
+
+/**
+ * Number key n in research-question mode: tick or untick RQn on the current record. Ticks are queued,
+ * so fast key presses save one after the other; whenSaved() lets a decision wait for them.
+ */
+function tickRqByKey(stage, n) {
+  const v = S.view[stage];
+  const x = S.config.protocol.rqs[n];
+  const id = v.current;
+  if (!x || id == null) return;
+  S.rqQueue = (S.rqQueue || Promise.resolve())
+    .then(async () => {
+      const r = S.byId.get(id);
+      if (r) await toggleRecordTag(stage, r, "rq", x.id);
+    })
+    .catch(fail);
+}
+
+function whenSaved() {
+  return S.rqQueue || Promise.resolve();
+}
+
 /** Tick or untick a research question or label on one record. */
 async function toggleRecordTag(stage, r, kind, value) {
   const list = kind === "rq" ? r.decision.rqs : r.decision.labels;
@@ -1314,12 +1361,13 @@ async function toggleRecordTag(stage, r, kind, value) {
 function tagBox(stage, r, ro) {
   const c = S.config;
   const d = r.decision;
-  const rqs = c.protocol.rqs.map((x) => {
+  const keys = !ro && !!S.view[stage].rqKeys;
+  const rqs = c.protocol.rqs.map((x, i) => {
     const on = d.rqs.includes(x.id);
     return h("button", {
       type: "button", class: `tg rq${on ? " on" : ""}`, disabled: ro, title: `${x.id}: ${x.text}`,
       onclick: () => toggleRecordTag(stage, r, "rq", x.id),
-    }, on ? icon("check") : null, h("b", null, x.id), h("span", { class: "tg-text" }, x.text));
+    }, keys && i < 9 ? h("kbd", null, String(i + 1)) : null, on ? icon("check") : null, h("b", null, x.id), h("span", { class: "tg-text" }, x.text));
   });
   const labels = c.labels.map((name) => {
     const on = d.labels.some((x) => sameLabel(x, name));
@@ -1339,8 +1387,13 @@ function tagBox(stage, r, ro) {
     const again = $(`label-add-${stage}`);
     if (again) again.focus();
   });
-  return h("div", { class: "tagbox" },
-    h("div", { class: "tag-row" }, h("span", { class: "tag-head" }, "Answers"),
+  const rqHint = keys
+    ? h("div", { class: "rq-keys-hint" }, h("b", null, "Research questions"), " · 1–9 tick or untick · R or Esc back",
+      S.view[stage].picker ? ` · Enter ${DEC[S.view[stage].picker.decision].label.toLowerCase()}` : "")
+    : null;
+  return h("div", { class: `tagbox${keys ? " rq-keys" : ""}` },
+    rqHint,
+    h("div", { class: "tag-row" }, h("span", { class: "tag-head", title: ro ? null : "R, then 1–9" }, "Answers", ro || keys || !rqs.length ? null : h("kbd", null, "R")),
       h("div", { class: "tag-items" }, rqs.length ? rqs : h("span", { class: "faint" }, "No research questions in the protocol."))),
     h("div", { class: "tag-row" }, h("span", { class: "tag-head" }, "Labels"),
       h("div", { class: "tag-items" }, labels, add)));
@@ -2631,7 +2684,10 @@ function updateRows(stage) {
 
 function select(stage, id) {
   const v = S.view[stage];
-  if (v.current !== id) v.picker = null;
+  if (v.current !== id) {
+    v.picker = null;
+    v.rqKeys = false;
+  }
   v.current = id;
   const list = $(`list-${stage}`);
   if (list) {
@@ -2743,10 +2799,10 @@ function renderPicker(stage) {
   const n = pk.sel.length;
   const confirm = h("button", { type: "button", class: "btn primary", disabled: !n, onclick: () => commitPick(stage) },
     icon(DEC[pk.decision].icon), n ? `${DEC[pk.decision].label} · ${pk.sel.join(", ")}` : DEC[pk.decision].label, h("kbd", null, "↵"));
-  return h("div", { class: `picker ${pk.decision}` },
+  return h("div", { class: `picker ${pk.decision}${S.view[stage].rqKeys ? " dimmed" : ""}` },
     h("div", { class: "picker-head" },
       h("b", null, isInc ? "Why include? Tick every inclusion criterion this record meets." : "Why exclude? Tick the exclusion criteria that apply."),
-      h("span", { class: "hint" }, "1–9 toggle · Enter confirm · Esc cancel")),
+      h("span", { class: "hint" }, "1–9 toggle · R research questions · Enter confirm · Esc cancel")),
     h("div", { class: "picker-opts" }, opts.length ? opts : h("div", { class: "hint" }, "The protocol has no criteria of this kind. Amend the protocol to add one.")),
     h("div", { class: "picker-foot" },
       h("span", { class: "hint" }, !n ? "Pick at least one criterion." : n > 1 && !isInc ? "The first one ticked is the primary reason counted in the PRISMA diagram." : ""),
@@ -2863,7 +2919,7 @@ function renderDetail(stage) {
     h("div", { class: "dside" },
       h("div", { class: "d-decision" },
         h("div", { class: "section-label wide-only" }, "Decision"),
-        verdict || h("p", { class: "hint wide-only undecided-hint" }, `Undecided. ${st.buttons.map((val) => `${DEC[val].key} ${DEC[val].label.toLowerCase()}`).join(" · ")}. Include and exclude ask for the criteria.`),
+        verdict || h("p", { class: "hint wide-only undecided-hint" }, `Undecided. ${st.buttons.map((val) => `${DEC[val].key} ${DEC[val].label.toLowerCase()}`).join(" · ")}. Include and exclude ask for the criteria; R marks the research questions the record answers.`),
         d.conflicts.length ? callout("warn", "warn", "Conflicting tags", `Two values for: ${d.conflicts.join(", ")}. Deciding again fixes it.`) : null),
       stage === "ft" ? h("div", { class: "d-ft" }, h("div", { class: "section-label wide-only" }, "Full text"), fullTextBlock(stage, r)) : null,
       h("div", { class: "d-tags" }, tagBox(stage, r, ro))));
@@ -2925,6 +2981,7 @@ async function commitPick(stage) {
 }
 
 async function commit(stage, r, value, reasons) {
+  await whenSaved(); // research questions ticked with R + 1–9 first, so the record moves on after them
   const st = STAGES[stage];
   const v = S.view[stage];
   const d = r.decision;
@@ -3781,8 +3838,9 @@ function showShortcuts() {
     confirmLabel: "Close",
     body: h("table", { class: "keys" }, h("tbody", null,
       row(["I"], "Include: opens the inclusion criteria"),
-      row(["E"], "Exclude: opens the exclusion criteria (R works too)"),
+      row(["E"], "Exclude: opens the exclusion criteria"),
       row(["1", "…", "9"], "Tick or untick criterion n in the open picker"),
+      row(["R"], "Research questions: 1–9 now tick RQn on the record; R or Esc back to the criteria"),
       row(["↵"], "Confirm the picked criteria"),
       row(["Esc"], "Cancel the picker"),
       row(["M"], "Maybe"),
@@ -3840,6 +3898,22 @@ function onKey(e) {
   const v = S.view[stage];
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   let handled = true;
+  if (v.rqKeys) {
+    // research-question mode: numbers tick RQs, R/Esc go back, Enter confirms an open picker; any other
+    // key leaves the mode and does what it always does (a decision waits for the ticks to be saved)
+    if (/^[1-9]$/.test(k)) {
+      tickRqByKey(stage, Number(k) - 1);
+      e.preventDefault();
+      return;
+    }
+    if (k === "r" || k === "Escape" || k === "Enter") {
+      e.preventDefault();
+      setRqKeys(stage, false);
+      if (k === "Enter" && v.picker) commitPick(stage);
+      return;
+    }
+    setRqKeys(stage, false);
+  }
   if (v.picker) {
     const list = S.config.protocol[v.picker.decision === "include" ? "include" : "exclude"];
     if (/^[1-9]$/.test(k)) {
@@ -3850,17 +3924,19 @@ function onKey(e) {
     else if (k === "i") {
       if (v.picker.decision === "include") commitPick(stage);
       else openPicker(stage, "include");
-    } else if (k === "e" || k === "r") {
+    } else if (k === "e") {
       if (v.picker.decision === "exclude") commitPick(stage);
       else openPicker(stage, "exclude");
-    } else if (k === "m") act(stage, "maybe");
+    } else if (k === "r") setRqKeys(stage, true);
+    else if (k === "m") act(stage, "maybe");
     else if (k === "u" || k === "0") act(stage, null);
     else if (k === "n" && stage === "ft") act(stage, "not-retrieved");
     else if (k === "j" || k === "ArrowDown") move(stage, +1);
     else if (k === "k" || k === "ArrowUp") move(stage, -1);
     else handled = false;
   } else if (k === "i") act(stage, "include");
-  else if (k === "e" || k === "r") act(stage, "exclude");
+  else if (k === "e") act(stage, "exclude");
+  else if (k === "r") setRqKeys(stage, true);
   else if (k === "m") act(stage, "maybe");
   else if (k === "u" || k === "0") act(stage, null);
   else if (k === "n" && stage === "ft") act(stage, "not-retrieved");
@@ -3874,7 +3950,7 @@ function onKey(e) {
   } else if (k === "/") {
     const s = $(`search-${stage}`);
     if (s) s.focus();
-  } else if (/^[1-9]$/.test(k)) toast("Press I (include) or E (exclude) first, then pick the criteria with 1–9.");
+  } else if (/^[1-9]$/.test(k)) toast("Press I (include) or E (exclude) to pick criteria, or R for the research questions, then 1–9.");
   else handled = false;
   if (handled) e.preventDefault();
 }
