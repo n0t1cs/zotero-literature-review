@@ -265,7 +265,8 @@ function cachedReviewForRows(rows) {
 function openReview(window, libraryID, collectionKey) {
   const scopeKey = `${libraryID}/${collectionKey || ""}`;
   for (const w of Services.wm.getEnumerator(WINDOW_TYPE)) {
-    if (w.prismaScopeKey === scopeKey) {
+    // a window that is closing still enumerates for a moment: open a new one instead of reusing it
+    if (w.prismaScopeKey === scopeKey && !w.closed) {
       w.focus();
       return w;
     }

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Literature Review",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Run a literature review in Zotero with a recorded method: systematic review (PRISMA 2020), scoping review (PRISMA-ScR), systematic mapping study or narrative review. Protocol with a question framework (PICO, PCC, PICOC, SPIDER…), search import per database, deduplication, screening with criteria, data extraction, flow diagram and report.",
   "author": "n0t1cs",
   "homepage_url": "https://github.com/n0t1cs/zotero-literature-review",

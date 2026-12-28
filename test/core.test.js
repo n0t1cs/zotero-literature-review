@@ -877,3 +877,16 @@ test("search log: a search typed in Sources is kept when the first file of that 
   bare.sources.PubMed = { type: "database", reported: null, date: "", query: "" };
   assert.equal(C.addSearch(bare, { source: "PubMed", query: "x" }).id, "S1", "nothing typed: no extra entry");
 });
+
+test("import progress: records are counted from each format's record marker", () => {
+  assert.equal(C.countImportRecords("TY  - JOUR\nTI  - a\nER  - \n\nTY  - JOUR\nTI  - b\nER  - \n"), 2, "RIS");
+  assert.equal(C.countImportRecords("PMID- 1\nTI  - a\n\nPMID- 2\nTI  - b\n"), 2, "MEDLINE / .nbib");
+  assert.equal(C.countImportRecords("FN Clarivate Analytics Web of Science\nVR 1.0\nPT J\nAU Lee, M\nER\n\nPT J\nER\nEF\n"), 2, "Web of Science plain text");
+  assert.equal(C.countImportRecords("@comment{x}\n@string{a = {b}}\n@article{k1,\n  title = {A}\n}\n  @InProceedings{k2, title = {B}}\n@preamble{\"x\"}\n"), 2,
+    "BibTeX: entries only, not @comment, @string or @preamble");
+  assert.equal(C.countImportRecords("<xml><records><record>a</record><record>b</record><record>c</record></records></xml>"), 3, "EndNote XML");
+  assert.equal(C.countImportRecords("<PubmedArticleSet><PubmedArticle>a</PubmedArticle></PubmedArticleSet>"), 1, "PubMed XML");
+  assert.equal(C.countImportRecords("Title,Authors\n\"A study\",\"Lee\"\n"), null, "CSV: unknown, the import falls back to the share of the file read");
+  assert.equal(C.countImportRecords(""), null);
+  assert.equal(C.countImportRecords(null), null);
+});

@@ -1,6 +1,6 @@
 /* Literature Review window controller. */
 /* global PrismaCore, PrismaDiagram, PrismaCharts, createPrismaAdapter, ChromeUtils, IOUtils,
-   h, append, clear, icon, iconBtn, dropdown, menuButton, toggle, modal, toast, closePop, popOpen, popKey,
+   h, append, clear, icon, iconBtn, dropdown, menuButton, toggle, modal, progressPanel, toast, closePop, popOpen, popKey,
    autosize, pill, modalOpen */
 "use strict";
 
@@ -1791,6 +1791,7 @@ async function importSearch({ path, source, searchId, query, date, hits }) {
   const c = S.config;
   const blocked = importBlocker();
   if (blocked) throw new Error(blocked);
+  let move = null;
   if (c.sourceMode === "single") {
     const loose = A.getCollection(S.libraryID, c.collectionKey).getChildItems(false, false).filter((it) => it.isRegularItem()).length;
     const name = c.singleSource || "Database search";
@@ -1803,21 +1804,48 @@ async function importSearch({ path, source, searchId, query, date, hits }) {
         confirmLabel: "Switch and import",
       });
       if (!ok) return null;
-      await A.moveLooseItems(S.libraryID, c.collectionKey, name);
+      move = { name, loose };
     }
-    c.sourceMode = "subcollection";
   }
-  setStatus(`Importing ${PathUtils.filename(path)}…`);
-  const coll = await A.ensureSubcollection(S.libraryID, c.collectionKey, source);
-  const { items, format } = await A.importFile(S.libraryID, coll.id, path);
-  let search = searchId ? Core.sourceSearches(c, source).find((x) => x.id === searchId) : null;
-  if (!search) search = Core.addSearch(c, { source, query, date, hits });
-  Core.addSearchFile(search, PathUtils.filename(path), items.length);
-  if (!c.sources[source]) c.sources[source] = { type: Core.guessSourceType(source), reported: null, date: "", query: "" };
-  Core.syncSearchDocs(c);
-  await saveNow();
-  if (Zotero.PrismaPipeline) Zotero.PrismaPipeline.invalidate(S.libraryID);
-  await reload();
+  const file = PathUtils.filename(path);
+  const prog = progressPanel(`Importing ${file}`);
+  let items, format, search;
+  try {
+    if (move) {
+      prog.update({ fraction: 0, step: `Moving ${plural(move.loose, "record")} into “${move.name}”`, working: true });
+      await A.moveLooseItems(S.libraryID, c.collectionKey, move.name);
+    }
+    if (c.sourceMode === "single") c.sourceMode = "subcollection";
+    setStatus(`Importing ${file}…`);
+    prog.update({ fraction: 0, step: `Reading ${file}`, working: true });
+    const coll = await A.ensureSubcollection(S.libraryID, c.collectionKey, source);
+    ({ items, format } = await A.importFile(S.libraryID, coll.id, path, (p) => {
+      if (p.phase === "detect") {
+        prog.update({ step: "Recognising the file format", working: true });
+        return;
+      }
+      // saving the records is 90% of the bar; updating the review afterwards the rest
+      const share = p.expected ? Math.min(1, p.saved / p.expected) : p.read;
+      prog.update({
+        fraction: share == null ? undefined : 0.9 * share,
+        step: `Saving the records into “${source}”${p.format ? ` · ${p.format}` : ""}`,
+        detail: p.expected ? `${p.saved} of ${plural(p.expected, "record")} saved` : `${plural(p.saved, "record")} saved`,
+        working: share == null,
+      });
+    }));
+    prog.update({ fraction: 0.9, step: "Updating the review", detail: `${plural(items.length, "record")} imported`, working: true });
+    search = searchId ? Core.sourceSearches(c, source).find((x) => x.id === searchId) : null;
+    if (!search) search = Core.addSearch(c, { source, query, date, hits });
+    Core.addSearchFile(search, file, items.length);
+    if (!c.sources[source]) c.sources[source] = { type: Core.guessSourceType(source), reported: null, date: "", query: "" };
+    Core.syncSearchDocs(c);
+    await saveNow();
+    if (Zotero.PrismaPipeline) Zotero.PrismaPipeline.invalidate(S.libraryID);
+    await reload();
+    prog.update({ fraction: 1, working: false });
+  } finally {
+    prog.close();
+  }
   const msg = items.length
     ? `Imported ${plural(items.length, "record")} from ${source} (${search.id}, ${format}).`
     : `The file had no records to import. ${search.id} is logged for ${source} with 0 records.`;
@@ -2043,14 +2071,35 @@ function renderDedup(main) {
 async function scanDuplicates() {
   const t0 = Date.now();
   const candidates = S.records.filter((r) => Core.classify(r, S.config).origin === "main" && !Core.removedAs(r.decision));
-  let zoteroSets = [];
+  const prog = progressPanel("Finding duplicates");
   try {
-    zoteroSets = await A.zoteroDuplicateSets(S.libraryID, candidates.map((r) => r.id));
-  } catch (e) {
-    Zotero.logError(e);
-    toast("Zotero’s duplicate detection failed; showing DOI, PMID and title matches only.", { kind: "err" });
+    let zoteroSets = [];
+    try {
+      zoteroSets = await A.zoteroDuplicateSets(S.libraryID, candidates.map((r) => r.id), (p) => {
+        if (p.phase === "zotero") {
+          prog.update({
+            fraction: 0, step: "Step 1 of 3 · Zotero’s duplicate detection",
+            detail: "Zotero compares DOIs, ISBNs, titles, years and authors across the library. This step reports no progress of its own.",
+            working: true,
+          });
+        } else {
+          prog.update({
+            fraction: (1 + (p.total ? p.done / p.total : 1)) / 3, step: "Step 2 of 3 · Picking out this review’s records",
+            detail: `${p.done} of ${plural(p.total, "record")}`, working: false,
+          });
+        }
+      });
+    } catch (e) {
+      Zotero.logError(e);
+      toast("Zotero’s duplicate detection failed; showing DOI, PMID and title matches only.", { kind: "err" });
+    }
+    prog.update({ fraction: 2 / 3, step: "Step 3 of 3 · Grouping matches by DOI, PMID and title", detail: plural(candidates.length, "record"), working: true });
+    await Zotero.Promise.delay(0); // paint the step before the grouping runs
+    S.dedup.groups = Core.findDuplicateGroups(candidates, { zoteroSets, notDuplicates: S.config.notDuplicates });
+    prog.update({ fraction: 1, detail: `${plural(S.dedup.groups.length, "group")} found`, working: false });
+  } finally {
+    prog.close();
   }
-  S.dedup.groups = Core.findDuplicateGroups(candidates, { zoteroSets, notDuplicates: S.config.notDuplicates });
   S.dedup.keep = new Map(S.dedup.groups.map((g, i) => [i, g.keepId]));
   S.dedup.skip = new Set();
   S.dedup.limit = 150;
@@ -2100,17 +2149,32 @@ async function mergeGroups(gs) {
   const failed = [];
   let done = 0;
   setStatus(`Merging ${plural(plans.length, "group")}…`);
-  for (const p of plans) {
-    try {
-      await A.mergeRecords(S.config.code, p.keep.id, p.others.map((r) => r.id));
-      done++;
-    } catch (e) {
-      failed.push(`${truncate(p.keep.title, 60)}: ${e.message || e}`);
+  const prog = progressPanel(plans.length === 1 ? "Merging duplicates" : `Merging ${plans.length} groups`);
+  try {
+    // the merges are 90% of the bar; reloading the review afterwards the rest
+    for (const [i, p] of plans.entries()) {
+      prog.update({
+        fraction: 0.9 * i / plans.length, step: `Merging group ${i + 1} of ${plans.length}`,
+        detail: `${truncate(p.keep.title, 90)}${failed.length ? ` · ${failed.length} failed so far` : ""}`,
+      });
+      try {
+        await A.mergeRecords(S.config.code, p.keep.id, p.others.map((r) => r.id));
+        done++;
+      } catch (e) {
+        failed.push(`${truncate(p.keep.title, 60)}: ${e.message || e}`);
+      }
     }
+    prog.update({
+      fraction: 0.9, step: "Updating the review",
+      detail: `${plural(done, "group")} merged${failed.length ? `, ${failed.length} failed` : ""}`, working: true,
+    });
+    S.dedup.groups = null;
+    await reload();
+    await saveNow();
+    prog.update({ fraction: 1, working: false });
+  } finally {
+    prog.close();
   }
-  S.dedup.groups = null;
-  await reload();
-  await saveNow();
   if (failed.length) toast(`${done} merged, ${failed.length} failed. ${failed[0]}`, { kind: "err", ms: 9000 });
   else toast(`Merged ${plural(done, "group")}; ${plural(copies, "copy", "copies")} moved to the Zotero trash.`, { kind: "include" });
 }
@@ -2400,7 +2464,30 @@ function renderSidebar(stage) {
       h("div", { style: "padding:0 6px" }, btn("Find available PDFs", async () => {
         setStatus(`Looking for full texts for ${missing.length} records… (see Zotero’s progress window)`);
         const items = await Zotero.Items.getAsync(missing.map((r) => r.id));
-        await Zotero.Attachments.addAvailableFiles(items);
+        const prog = progressPanel("Finding full texts");
+        const ids = new Set(missing.map((r) => r.id));
+        const total = missing.length;
+        const poll = () => {
+          const q = Zotero.ProgressQueues && Zotero.ProgressQueues.get("findFile");
+          if (!q) return;
+          const rows = q.getRows().filter((x) => ids.has(x.id));
+          const checked = rows.filter((x) => x.status === Zotero.ProgressQueue.ROW_FAILED || x.status === Zotero.ProgressQueue.ROW_SUCCEEDED).length;
+          const found = rows.filter((x) => x.status === Zotero.ProgressQueue.ROW_SUCCEEDED).length;
+          prog.update({ fraction: 0.95 * checked / total, detail: `${checked} of ${plural(total, "record")} checked · ${found} found` });
+        };
+        prog.update({
+          fraction: 0, step: `Looking for open-access PDFs (DOI, URL and Unpaywall)`,
+          detail: `0 of ${plural(total, "record")} checked`,
+        });
+        const timer = setInterval(poll, 300);
+        try {
+          await Zotero.Attachments.addAvailableFiles(items);
+          poll();
+          prog.update({ fraction: 1 });
+        } finally {
+          clearInterval(timer);
+          prog.close();
+        }
         for (const r of missing) A.refreshRecord(r, S.config);
         const got = missing.filter((r) => r.files).length;
         toast(`${got} of ${missing.length} now have a file.`);

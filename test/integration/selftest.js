@@ -45,6 +45,33 @@ async function waitFor(fn, ms = 20000, label = "") {
 async function run() {
   const R = { checks: [] };
   const ok = (name, cond, extra) => R.checks.push({ name, pass: !!cond, extra: cond ? undefined : extra });
+  // Records each progress panel a review window shows: its title, every update, the percentage it
+  // displayed after each update, and whether it was closed.
+  const spyProgress = (w) => {
+    const log = [];
+    const orig = w.progressPanel;
+    w.progressPanel = function (title, opts) {
+      const p = orig(title, opts);
+      const e = { title, updates: [], pct: [], closed: false };
+      log.push(e);
+      return {
+        el: p.el,
+        update(o) {
+          p.update(o);
+          e.updates.push(Object.assign({}, o));
+          e.pct.push(p.el.querySelector(".pbar-pct").textContent);
+        },
+        close() {
+          p.close();
+          e.closed = true;
+        },
+      };
+    };
+    return log;
+  };
+  const progressDone = (e) => !!e && e.closed && e.pct[e.pct.length - 1] === "100%"
+    && e.pct.every((x, i) => i === 0 || parseInt(x) >= parseInt(e.pct[i - 1]));
+  const steps = (e) => (e ? e.updates.map((u) => u.step).filter(Boolean) : []);
   await Zotero.uiReadyPromise;
   await waitFor(() => Zotero.PrismaPipeline, 20000, "PrismaPipeline");
   ok("plugin started (Zotero.PrismaPipeline)", true);
@@ -218,8 +245,19 @@ async function run() {
     await at(1100, 760, "protocol");
     layout.narrowRail = box(".page-rail").top >= box(".page-main").bottom;
     await at(1100, 760, "ta");
+    {
+      // The panes scroll on their own; the page itself must not (1.2.1 scrolled into empty space).
+      const main = rw.document.getElementById("main"), side = rw.document.querySelector(".screen .side");
+      layout.sideOverflows = side.scrollHeight > side.clientHeight;
+      layout.taPage = [main.scrollHeight, main.clientHeight];
+      step("ft"); await Zotero.Promise.delay(400);
+      layout.ftPage = [main.scrollHeight, main.clientHeight];
+      step("ta"); await Zotero.Promise.delay(400);
+    }
     layout.narrowOrder = box("#detail-ta .d-tags").top > box("#detail-ta .d-head").top && box("#detail-ta .d-abstract").top > box("#detail-ta .d-tags").top;
     ok("wide window: side rail, record pane in two columns, no sideways scroll", layout.wideRail && layout.wideSplit && layout.noSidewaysScroll, layout);
+    ok("screening: a long side rail scrolls inside its pane, the page has no empty space below",
+      layout.sideOverflows && layout.taPage[0] <= layout.taPage[1] + 1 && layout.ftPage[0] <= layout.ftPage[1] + 1, layout);
     ok("narrow window: rail under the main column, record pane in one column", layout.narrowRail && layout.narrowOrder, layout);
     rw.resizeTo(rw.screen.availWidth, rw.screen.availHeight);
     await Zotero.Promise.delay(300);
@@ -534,8 +572,12 @@ async function run() {
   }));
   mstep("dedup");
   await Zotero.Promise.delay(300);
+  const dupLog = spyProgress(mw);
   mbtn(/^Find duplicates$/).click();
   await waitFor(() => /Duplicate scan: 3 groups/.test(mw.document.getElementById("status").textContent), 10000, "dedup scan");
+  ok("the duplicate scan shows a progress bar through its three steps, ending at 100%", progressDone(dupLog[0]) && dupLog[0].title === "Finding duplicates"
+    && ["Step 1 of 3", "Step 2 of 3", "Step 3 of 3"].every((s) => steps(dupLog[0]).some((x) => x.startsWith(s)))
+    && dupLog[0].updates.some((u) => u.working) && !mw.document.querySelector(".progress-back"), dupLog[0]);
   const gs1 = groupsShown();
   const gA = gs1.find((g) => g.ids.some((t) => /Deep learning/.test(t)));
   const gB = gs1.find((g) => g.ids.some((t) => /Photon counting lidar/.test(t)));
@@ -550,6 +592,10 @@ async function run() {
   await waitFor(() => mw.document.querySelector(".modal"), 5000, "merge modal");
   mw.document.querySelector(".modal .btn.primary").click();
   await waitFor(() => M.a2.deleted && M.b2.deleted, 15000, "merged copies in the trash");
+  await waitFor(() => dupLog[1] && dupLog[1].closed, 15000, "merge progress closed").catch(() => {});
+  ok("merging shows a progress bar group by group, ending at 100%", progressDone(dupLog[1]) && dupLog[1].title === "Merging 2 groups"
+    && steps(dupLog[1]).includes("Merging group 1 of 2") && steps(dupLog[1]).includes("Merging group 2 of 2")
+    && steps(dupLog[1]).includes("Updating the review") && !mw.document.querySelector(".progress-back"), dupLog[1]);
   ok("merge keeps the most complete record and trashes the copies", !M.a1.deleted && !M.b1.deleted);
   ok("Zotero records the merge on the kept item", M.a1.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate).length === 1);
   await waitFor(() => /Identified 7/.test(mw.document.getElementById("pipeline").textContent) && /duplicates 2/.test(mw.document.getElementById("pipeline").textContent), 8000, "merged counts").catch(() => {});
@@ -651,7 +697,11 @@ async function run() {
   await IOUtils.writeUTF8(bf3, bib(["b1"]));
   await IOUtils.writeUTF8(bf4, "not a reference file at all");
   const q1 = 'TITLE-ABS-KEY ( spad AND ( lidar OR "depth sensing" ) )';
+  const impLog = spyProgress(ew);
   const r1 = await ew.importSearch({ path: bf1, source: "Scopus", query: q1, date: "2026-12-01", hits: null });
+  ok("importing shows a progress bar that counts the file's records and ends at 100%", progressDone(impLog[0]) && impLog[0].title === "Importing scopus-part1.bib"
+    && ["1 of 3 records saved", "2 of 3 records saved", "3 of 3 records saved"].every((d) => impLog[0].updates.some((u) => u.detail === d))
+    && steps(impLog[0]).includes("Updating the review") && !ew.document.querySelector(".progress-back"), impLog[0]);
   ok("a BibTeX file is imported into the database's subcollection", r1 && r1.items.length === 3
     && ec.getChildCollections(false, false).some((c) => c.name === "Scopus" && c.getChildItems(false, false).length === 3), r1 && r1.items.length);
   await waitFor(() => /Identified 3/.test(ew.document.getElementById("pipeline").textContent), 8000, "identified 3").catch(() => {});
@@ -663,6 +713,8 @@ async function run() {
   let badErr = null;
   await ew.importSearch({ path: bf4, source: "PubMed", query: "x" }).catch((e) => { badErr = String(e.message || e); });
   ok("a file Zotero cannot read is refused with a hint", /BibTeX/.test(badErr || ""), badErr);
+  ok("a failed import closes its progress panel and frees the window", impLog.length === 4 && impLog[3].closed && !ew.document.querySelector(".progress-back")
+, impLog.map((e) => [e.title, e.closed]));
   await Zotero.Promise.delay(400);
   const logItems = [...ew.document.querySelectorAll(".slog-item")];
   ok("the search log shows each search with its string and files", logItems.length === 2
@@ -737,11 +789,13 @@ async function run() {
   sw.document.querySelector('#steps button[data-tab="sources"]').click();
   await waitFor(() => sw.document.querySelector(".imp-grid"), 8000, "import form (registered)");
   ok("a registered protocol is not reported as unregistered", ![...sw.document.querySelectorAll(".callout b")].some((b) => /protocol is not registered/.test(b.textContent)));
+  const swLog = spyProgress(sw);
   const pending = sw.importSearch({ path: bf2, source: "Web of Science", query: "TS=(spad)", date: "2026-12-03", hits: null });
   await waitFor(() => sw.document.querySelector(".modal"), 5000, "switch modal");
   ok("switching to subcollections asks first", /Switch to one subcollection per database/.test(sw.document.querySelector(".modal").textContent));
   sw.document.querySelector(".modal .btn.primary").click();
   await pending;
+  ok("the progress bar shows the records moving into their subcollection first", progressDone(swLog[0]) && /^Moving 1 record into /.test(steps(swLog[0])[0] || ""), swLog[0]);
   await waitFor(() => /Identified 3/.test(sw.document.getElementById("pipeline").textContent), 8000, "identified 3 after switch").catch(() => {});
   const subs = Object.fromEntries(sc.getChildCollections(false, false).map((c) => [c.name, c.getChildItems(false, false).length]));
   ok("the loose record moves to a subcollection named after the one search", subs["IEEE Xplore"] === 1 && subs["Web of Science"] === 2 && !sc.getChildItems(false, false).some((it) => it.isRegularItem()), subs);
@@ -907,9 +961,49 @@ async function run() {
       const key = `${libraryID}/${root.key}`;
       const opened = await waitFor(() => [...Services.wm.getEnumerator("zotero:prisma-review")].find((w) => w.prismaScopeKey === key), 10000, "review window").catch(() => null);
       ok('Tools → "Literature Review for Selected Collection…" opens its review', !!opened);
-      if (opened) opened.close();
+      if (opened) {
+        opened.close();
+        const again = Zotero.PrismaPipeline.openReview(win, libraryID, root.key);
+        ok("reopening a review while its window closes opens a new window", again && again !== opened && !again.closed);
+        await waitFor(() => again.document && again.document.readyState === "complete", 15000, "reopened window").catch(() => {});
+        again.close();
+      }
     }
     popup.dispatchEvent(new win.Event("popuphidden"));
+  }
+
+  // Finding PDFs: the bar follows Zotero's "findFile" progress queue. Zotero's finder is replaced by one
+  // that works through the same queue without the network.
+  {
+    const fw = Zotero.PrismaPipeline.openReview(win, libraryID, root.key);
+    await waitFor(() => fw.document && fw.document.querySelector('#steps button[data-tab="ft"]'), 15000, "review window (PDFs)");
+    fw.document.querySelector('#steps button[data-tab="ft"]').click();
+    const findBtn = await waitFor(() => [...fw.document.querySelectorAll("button")].find((b) => b.textContent === "Find available PDFs" && !b.disabled), 8000, "Find available PDFs").catch(() => null);
+    const realFind = Zotero.Attachments.addAvailableFiles;
+    let asked = 0;
+    Zotero.Attachments.addAvailableFiles = async (items) => {
+      asked = items.length;
+      const q = Zotero.ProgressQueues.get("findFile") || Zotero.ProgressQueues.create({ id: "findFile", title: "pane.items.menu.findAvailableFile", columns: ["general.item", "attachment.fullText"] });
+      for (const it of items) q.addRow(it);
+      for (const it of items) {
+        await Zotero.Promise.delay(400);
+        q.updateRow(it.id, Zotero.ProgressQueue.ROW_FAILED, "");
+      }
+    };
+    const pdfLog = spyProgress(fw);
+    try {
+      if (findBtn) {
+        findBtn.click();
+        await waitFor(() => pdfLog[0] && pdfLog[0].closed, 20000, "PDF progress closed").catch(() => {});
+      }
+    } finally {
+      Zotero.Attachments.addAvailableFiles = realFind;
+    }
+    const counts = pdfLog[0] ? pdfLog[0].updates.map((u) => /^(\d+) of (\d+) records? checked/.exec(u.detail || "")).filter(Boolean).map((m) => [+m[1], +m[2]]) : [];
+    ok("finding PDFs shows a progress bar that counts the records checked, ending at 100%", !!findBtn && asked >= 2 && progressDone(pdfLog[0])
+      && counts.some(([a, b]) => a > 0 && a < b) && counts.some(([a, b]) => a === b && b === asked) && !fw.document.querySelector(".progress-back"),
+      { asked, log: pdfLog[0] });
+    fw.close();
   }
   await IOUtils.remove(tmp, { recursive: true }).catch(() => {});
 

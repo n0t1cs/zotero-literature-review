@@ -2,6 +2,15 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.2] - 2026-12-28
+
+### Added
+- **Progress bars** with a percentage for the work that takes a while. Importing a file counts the records saved against the records in the file (RIS, MEDLINE/.nbib, Web of Science, BibTeX, EndNote and PubMed XML; for other formats, the share of the file read). Merging duplicates counts the groups, and *Find available PDFs* counts the records Zotero has checked and how many it found. The duplicate scan shows its three steps; its first step, Zotero's own duplicate detection over the library, reports no progress of its own and is drawn as a moving stripe. The window is blocked while the work runs, and a task that ends within a quarter of a second shows no panel.
+
+### Fixed
+- **Title/abstract and full-text screening scrolled into empty space** below the panes. The hidden checkbox of the *Next record after a decision* switch was positioned against the whole page instead of the switch, so a side rail longer than the window stretched the page down to the switch.
+- Reopening a review while its window was closing focused the closing window; a new window opens instead.
+
 ## [1.2.1] - 2026-12-28
 
 ### Fixed
@@ -101,6 +110,7 @@ First stable release: the full PRISMA 2020 pipeline from protocol to data extrac
 ### Added
 - First version: sources from subcollections or the Library Catalog field, deduplication (DOI, PMID, title + year), title/abstract and full-text screening, PRISMA 2020 flow diagram (SVG), decision log CSV, counts JSON, review note.
 
+[1.2.2]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.2
 [1.2.1]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.1
 [1.2.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.0
 [1.1.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.1.0

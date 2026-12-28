@@ -1,7 +1,7 @@
 /* Small UI kit for the review window: DOM helpers, icons, and self-drawn popups.
  * Native <select> popups are not themed in Zotero's non-browser chrome windows (they open without a
  * surface), so every dropdown, menu and dialog here is plain HTML with its own background. */
-/* exported h, append, clear, icon, iconBtn, dropdown, menuButton, toggle, modal, toast, closePop, popOpen, popKey, autosize, pill */
+/* exported h, append, clear, icon, iconBtn, dropdown, menuButton, toggle, modal, progressPanel, toast, closePop, popOpen, popKey, autosize, pill */
 "use strict";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -352,6 +352,63 @@ function modal({ title, body, confirmLabel = "OK", cancelLabel = "Cancel", dange
 let toastTimer = null;
 
 /** Transient message at the bottom. action: { label, onClick }. kind: include|exclude|maybe|... (dot colour). */
+// ---------------------------------------------------------------- progress
+
+/**
+ * A progress panel over the window for work that takes a while (importing a file, the duplicate scan,
+ * merges, finding PDFs): the task's title, its percentage, the current step on a determinate bar, and a
+ * detail line. Keys and clicks on the window are blocked until close(): the work changes the records
+ * the window shows.
+ * update({ fraction, step, detail, working }): `fraction` (0..1) is the whole task's share done and never
+ * moves backwards; `working` marks a step that reports no progress of its own, drawn as a moving stripe.
+ */
+function progressPanel(title, { delay = 250 } = {}) {
+  closePop();
+  const fill = h("div", { class: "pbar-fill" });
+  const track = h("div", { class: "pbar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0", "aria-label": title }, fill);
+  const pct = h("span", { class: "pbar-pct" }, "0%");
+  const stepEl = h("div", { class: "pbar-step" });
+  const detailEl = h("div", { class: "pbar-detail" });
+  const back = h("div", { class: "progress-back" },
+    h("div", { class: "progress-card", role: "dialog", "aria-modal": "true", "aria-label": title },
+      h("div", { class: "pbar-head" }, h("h3", null, title), pct), stepEl, track, detailEl));
+  const prevFocus = document.activeElement;
+  const block = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  document.addEventListener("keydown", block, true);
+  // A quick task finishes before the panel shows; until then only keys are blocked.
+  let timer = setTimeout(() => {
+    timer = null;
+    document.body.append(back);
+  }, delay);
+  modalOpen = true;
+  let shown = 0;
+  return {
+    el: back,
+    update({ fraction, step, detail, working } = {}) {
+      if (typeof fraction === "number" && isFinite(fraction)) {
+        shown = Math.max(shown, Math.min(1, Math.max(0, fraction)));
+        const p = Math.floor(shown * 100 + 1e-9);
+        fill.style.width = `${shown * 100}%`;
+        pct.textContent = `${p}%`;
+        track.setAttribute("aria-valuenow", String(p));
+      }
+      if (step != null) stepEl.textContent = step;
+      if (detail != null) detailEl.textContent = detail;
+      if (working != null) track.classList.toggle("working", !!working);
+    },
+    close() {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("keydown", block, true);
+      back.remove();
+      modalOpen = false;
+      if (prevFocus && prevFocus.focus) prevFocus.focus();
+    },
+  };
+}
+
 function toast(msg, { action, kind, ms = 5000 } = {}) {
   const t = document.getElementById("toast");
   if (!t) return;

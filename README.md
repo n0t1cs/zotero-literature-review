@@ -16,7 +16,7 @@ Every type runs the same pipeline: protocol (question framework, research questi
 
 Start from an **empty collection** and import each database's export in the review window, or start from a collection that already holds your searches: its subcollections are proposed as sources for you to check.
 
-Tested against Zotero 11.0 (versions up to 1.2.0 against Zotero 10.0.11): 32 unit tests, a 149-check integration test that runs inside a real, headless Zotero, and an update-without-restart test.
+Tested against Zotero 11.0 (versions up to 1.2.0 against Zotero 10.0.11): 33 unit tests, a 157-check integration test that runs inside a real, headless Zotero, and an update-without-restart test.
 
 *Formerly "PRISMA Review Pipeline" (`n0t1cs/zotero-prisma`). Installed copies update to the new name by themselves; reviews and their `prisma:` tags are unchanged.*
 
@@ -48,7 +48,7 @@ To build from source instead: `./build.sh` → `build/zotero-literature-review-<
 
 ## Starting a review
 
-- **From nothing**: *Tools → New Literature Review…* (or right-click a collection → *New Literature Review…*) creates an empty collection and opens the review window. Pick the review type, write the research questions and, optionally, the question framework's elements; then adapt the criteria and register the protocol. On the **Sources** step, import each database's export (BibTeX, RIS or any format Zotero reads): pick the database, paste the exact search string, give the search date and, optionally, the number of records the database reported. The records go into a subcollection named after the database, and the search goes into the **search log** with the file name. Databases cap exports (Scopus 2,000 or 20,000 records, Web of Science 1,000): import every file of one search into the same log entry.
+- **From nothing**: *Tools → New Literature Review…* (or right-click a collection → *New Literature Review…*) creates an empty collection and opens the review window. Pick the review type, write the research questions and, optionally, the question framework's elements; then adapt the criteria and register the protocol. On the **Sources** step, import each database's export (BibTeX, RIS or any format Zotero reads): pick the database, paste the exact search string, give the search date and, optionally, the number of records the database reported. The records go into a subcollection named after the database, and the search goes into the **search log** with the file name. Databases cap exports (Scopus 2,000 or 20,000 records, Web of Science 1,000): import every file of one search into the same log entry. Imports, the duplicate scan, merges and *Find available PDFs* show a progress bar with a percentage while they run.
 - **From a collection that already holds your searches**: right-click it → *Open Literature Review…*. Each subcollection is proposed as a source, with its number of records, the most common "Library Catalog" value of its records and the day they were added to Zotero. Check each one's type, and add its search date, reported count and search string before confirming. A research question is required before the review is created.
 
 ## Review types and question frameworks

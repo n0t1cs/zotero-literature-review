@@ -1171,6 +1171,23 @@
   }
 
   /** Initial type guess for a newly seen source name; the user can change it in Setup. */
+  /**
+   * The number of records in an exported search file, counted from each format's record marker (RIS,
+   * MEDLINE/PubMed .nbib, Web of Science plain text, BibTeX, EndNote and PubMed XML); null for a format
+   * it doesn't know (CSV, …). Used only to show how far an import has got.
+   */
+  function countImportRecords(text) {
+    if (typeof text !== "string" || !text) return null;
+    const n = (re) => (text.match(re) || []).length;
+    return n(/^TY {2}- /gm)
+      || n(/^PMID- /gm)
+      || n(/^PT [A-Z]\s*$/gm)
+      || n(/^[ \t]*@[ \t]*(?!(?:comment|string|preamble)\b)[a-z]+[ \t]*[{(]/gim)
+      || n(/<record>/g)
+      || n(/<PubmedArticle>/g)
+      || null;
+  }
+
   function guessSourceType(name) {
     const s = String(name || "").toLowerCase();
     if (/regist|clinicaltrials|ictrp|ct\.gov|euctr|prospero/.test(s)) return "register";
@@ -2027,7 +2044,7 @@
     findDuplicateGroups,
     cleanLabel, normalizeLabels, syncLabels, isIncludedReport, labelSummary,
     mergedSources, originsOf, syncMerged, recordMerge, countUncountedMerges,
-    sourceType, guessSourceType, effectiveSources, syncSources, classify, removedAs, inTAStage, inFTStage, computeFlow,
+    sourceType, guessSourceType, countImportRecords, effectiveSources, syncSources, classify, removedAs, inTAStage, inFTStage, computeFlow,
     decisionsCSV, csvCell,
     EXTRACTION_TYPES, emptyExtraction, cleanOptions, normalizeExtraction, addField, removeField, isFilled, parseFieldValue, formatFieldValue, strayOptions,
     extractionRows, filledFields, extractionProgress, extractionCSV, includedPerYear, includedPerSource, fieldDistribution,

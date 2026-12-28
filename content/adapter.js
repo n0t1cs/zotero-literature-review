@@ -189,7 +189,9 @@
      * Duplicate sets among the given items, from Zotero's own detection (the engine behind "Duplicate
      * Items": DOI, ISBN, or normalised title with years within one and a shared author).
      */
-    async function zoteroDuplicateSets(libraryID, ids) {
+    async function zoteroDuplicateSets(libraryID, ids, onProgress) {
+      const report = (o) => { if (onProgress) try { onProgress(o); } catch (e) { Zotero.logError(e); } };
+      report({ phase: "zotero" });
       const dups = new Zotero.Duplicates(libraryID);
       const search = await dups.getSearchObject();
       // getSearchObject() leaves a temporary table for the items view; drop it
@@ -202,12 +204,17 @@
       const want = new Set(ids);
       const seen = new Set();
       const sets = [];
-      for (const id of ids) {
+      for (const [i, id] of ids.entries()) {
+        if (i % 250 === 0) {
+          report({ phase: "match", done: i, total: ids.length });
+          await Zotero.Promise.delay(0); // let the window repaint the progress bar
+        }
         if (seen.has(id)) continue;
         const set = dups.getSetItemsByItemID(id).filter((x) => want.has(x));
         for (const x of set) seen.add(x);
         if (set.length > 1) sets.push(set);
       }
+      report({ phase: "match", done: ids.length, total: ids.length });
       return sets;
     }
 
@@ -397,7 +404,9 @@
      * Import a file (BibTeX, RIS, … any format Zotero reads) into a collection with Zotero's own
      * importer, as File → Import does. Returns the new regular items and the format used.
      */
-    async function importFile(libraryID, collectionID, path) {
+    async function importFile(libraryID, collectionID, path, onProgress) {
+      const report = (o) => { if (onProgress) try { onProgress(o); } catch (e) { Zotero.logError(e); } };
+      report({ phase: "detect" });
       const translation = new Zotero.Translate.Import();
       translation.setLocation(Zotero.File.pathToFile(path));
       const translators = await translation.getTranslators();
@@ -405,6 +414,28 @@
         throw new Error("Zotero cannot read this file. Export the results as BibTeX (.bib) or RIS (.ris) and try again.");
       }
       translation.setTranslator(translators[0]);
+      // Progress: records saved against the records counted in the file; for a format without a known
+      // record marker, the share of the file Zotero has read.
+      let expected = null;
+      try {
+        expected = Core.countImportRecords(await Zotero.File.getContentsAsync(path));
+      } catch (e) {
+        Zotero.debug(`PRISMA: could not count the records in ${path}: ${e}`);
+      }
+      let saved = 0;
+      const readShare = () => {
+        try {
+          const p = translation.getProgress();
+          return typeof p === "number" && isFinite(p) ? Math.min(1, Math.max(0, p / 100)) : null;
+        } catch (e) {
+          return null;
+        }
+      };
+      report({ phase: "save", saved, expected, read: readShare(), format: translators[0].label });
+      translation.setHandler("itemDone", () => {
+        saved++;
+        report({ phase: "save", saved, expected, read: readShare(), format: translators[0].label });
+      });
       const notifierQueue = new Zotero.Notifier.Queue();
       try {
         await translation.translate({ libraryID, collections: [collectionID], linkFiles: false, saveOptions: { notifierQueue } });
