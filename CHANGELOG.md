@@ -2,6 +2,18 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-29
+
+### Added
+- **Citation popup (`C`, or the *Citation* button on the record).** Shows the record as BibTeX, from Zotero's own BibTeX export, with the abstract; a record without an abstract gets an empty `abstract = {}` to fill in. Correct it or paste the publisher's entry: the fields that would change are listed (now → new), each with a tick box, and *Update record* writes the ticked ones to the Zotero item. Fields the BibTeX leaves out are kept; tags (the review's decisions) are neither shown nor changed. A different entry type (e.g. `@inproceedings` for a journal article) is offered as a type change, off by default, naming the fields the new type has no room for. Undo, or `Ctrl+Z`, puts the record back. In title/abstract, full text and data extraction.
+- **Attach file…** in full text and data extraction (the file card, the *More* menu and the citation popup): attaches a PDF you downloaded to the record.
+
+### Changed
+- A record's title, authors, venue, year and abstract on screen now follow edits made in Zotero's own item pane, without reloading the review.
+
+### Fixed
+- A label or Study ID being typed was thrown away when the record was redrawn because of a change elsewhere (a decision just saved, sync, an edit in Zotero's item pane). The record now waits until the field is left.
+
 ## [1.2.3] - 2026-12-28
 
 ### Added
@@ -118,6 +130,7 @@ First stable release: the full PRISMA 2020 pipeline from protocol to data extrac
 ### Added
 - First version: sources from subcollections or the Library Catalog field, deduplication (DOI, PMID, title + year), title/abstract and full-text screening, PRISMA 2020 flow diagram (SVG), decision log CSV, counts JSON, review note.
 
+[1.3.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.3.0
 [1.2.3]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.3
 [1.2.2]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.2
 [1.2.1]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.1

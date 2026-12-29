@@ -50,7 +50,7 @@ fi
 node -e '
 const r = require(process.argv[1]);
 if (r.fatal) { console.log("FATAL", r.fatal); process.exit(1); }
-for (const c of r.checks) console.log(c.pass ? "  ok  " : "  FAIL", c.name, c.pass ? "" : JSON.stringify(c.extra).slice(0, 400));
+for (const c of r.checks) console.log(c.pass ? "  ok  " : "  FAIL", c.name, c.pass ? "" : String(JSON.stringify(c.extra === undefined ? null : c.extra)).slice(0, 400));
 console.log(`Zotero ${r.zoteroVersion}: ${r.passed} passed, ${r.failed} failed; console errors: ${r.consoleErrors.length}`);
 for (const e of r.consoleErrors) console.log("  console:", e);
 process.exit(r.failed || r.consoleErrors.length ? 1 : 0);

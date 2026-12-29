@@ -670,8 +670,16 @@ function markStale() {
 
 /** Refresh after outside changes without losing the screener's place or a field being typed in. */
 function softRefresh() {
-  if ((S.tab === "ta" || S.tab === "ft") && Core.screeningOpen(S.config)) refreshScreen(S.tab);
-  else if (S.tab === "extract") refreshExtract();
+  if ((S.tab === "ta" || S.tab === "ft") && Core.screeningOpen(S.config)) {
+    const stage = S.tab;
+    const a = document.activeElement;
+    if (a && ["input", "textarea"].includes(a.localName) && a.closest(`#detail-${stage}`)) {
+      // a label or Study ID being typed: redrawing the record would throw the text away
+      renderSidebar(stage);
+      updateRows(stage);
+      renderListMeta(stage);
+    } else refreshScreen(stage);
+  } else if (S.tab === "extract") refreshExtract();
   else if (S.tab === "report") renderTab();
 }
 
@@ -2813,6 +2821,7 @@ function renderPicker(stage) {
 function moreItems(stage, r) {
   const d = r.decision;
   const items = [
+    { label: "Citation (BibTeX)…", icon: "braces", kbd: "C", onClick: () => openCitation(stage, r) },
     { label: "Show in Zotero", icon: "zotero", onClick: () => showInZotero(r.id) },
     r.doi ? { label: "Open DOI", sub: r.doi, icon: "external", onClick: () => Zotero.launchURL(`https://doi.org/${r.doi}`) } : null,
     r.url ? { label: "Open URL", sub: truncate(r.url, 60), icon: "external", onClick: () => Zotero.launchURL(r.url) } : null,
@@ -2820,7 +2829,8 @@ function moreItems(stage, r) {
   if (stage === "ft") {
     items.push("-",
       { label: "Open file", icon: "file", kbd: "O", disabled: !r.files, onClick: () => openFile(r.id) },
-      { label: "Find full text", icon: "search", disabled: !S.editable, onClick: () => findFullText(stage, r) });
+      { label: "Find full text", icon: "search", disabled: !S.editable, onClick: () => findFullText(stage, r) },
+      { label: "Attach file…", icon: "plus", disabled: !S.editable, onClick: () => attachFullText(stage, r) });
   } else {
     const flag = (key, label) => ({
       label, checked: !!d[key], disabled: !S.editable,
@@ -2845,14 +2855,26 @@ async function findFullText(stage, r) {
   refreshScreen(stage);
 }
 
+function citationChip(stage, r) {
+  return h("button", { type: "button", class: "chip cite-chip", title: "See and correct the citation, abstract included (C)", onclick: () => openCitation(stage, r) },
+    icon("braces"), "Citation", h("kbd", null, "C"));
+}
+
+function noAbstract(stage, r) {
+  return h("p", { class: "faint" }, "No abstract in Zotero. ",
+    h("button", { type: "button", class: "linkish", onclick: () => openCitation(stage, r) }, "Add it in the citation (C)"));
+}
+
 function fullTextBlock(stage, r) {
   const fc = r.files
     ? h("div", { class: "filecard" }, icon("file"),
       h("div", { class: "fc-body" }, h("b", null, r.pdf > 1 ? `${r.pdf} PDFs attached` : r.pdf ? "PDF attached" : "File attached"), h("span", { class: "hint" }, "Opens in its own reader window.")),
       btn("Open", () => openFile(r.id), "primary", { icon: "eye", kbd: "O" }))
     : h("div", { class: "filecard none" }, icon("file"),
-      h("div", { class: "fc-body" }, h("b", null, "No full text attached"), h("span", { class: "hint" }, "Find an open-access copy, attach one in Zotero, or mark the report “Not retrieved” (N).")),
-      btn("Find full text", () => findFullText(stage, r), null, { icon: "search", disabled: !S.editable, busy: true }));
+      h("div", { class: "fc-body" }, h("b", null, "No full text attached"), h("span", { class: "hint" }, "Find an open-access copy, attach the file, or mark the report “Not retrieved” (N).")),
+      h("div", { class: "fc-btns" },
+        btn("Find full text", () => findFullText(stage, r), null, { icon: "search", disabled: !S.editable, busy: true }),
+        btn("Attach file…", () => attachFullText(stage, r), null, { icon: "plus", disabled: !S.editable, busy: true })));
   const study = h("input", { type: "text", value: r.decision.study || "", placeholder: "e.g. Smith2020", disabled: !S.editable });
   study.addEventListener("change", async () => {
     if (await decide([r.id], { study: study.value.trim() || null })) {
@@ -2912,10 +2934,11 @@ function renderDetail(stage) {
           Core.effectiveSources(r).map((s) => h("span", { class: "chip", title: "Source" }, icon("database"), s)),
           r.doi ? h("button", { type: "button", class: "chip", title: "Open DOI", onclick: () => Zotero.launchURL(`https://doi.org/${r.doi}`) }, icon("external"), `DOI ${r.doi}`) : null,
           r.pmid ? h("span", { class: "chip" }, `PMID ${r.pmid}`) : null,
+          citationChip(stage, r),
           h("button", { type: "button", class: "chip", onclick: () => showInZotero(r.id) }, icon("zotero"), "Show in Zotero"))),
       h("div", { class: "d-abstract" },
         h("div", { class: "section-label" }, "Abstract"),
-        r.abstract ? h("div", { class: "abstract" }, highlighted(r.abstract)) : h("p", { class: "faint" }, "No abstract in Zotero."))),
+        r.abstract ? h("div", { class: "abstract" }, highlighted(r.abstract)) : noAbstract(stage, r))),
     h("div", { class: "dside" },
       h("div", { class: "d-decision" },
         h("div", { class: "section-label wide-only" }, "Decision"),
@@ -3001,12 +3024,225 @@ async function undo() {
   const u = S.undo;
   if (!u) return;
   S.undo = null;
+  if (u.kind === "citation") {
+    try {
+      await A.restoreCitation(u.id, u.snap);
+    } catch (e) {
+      fail(e);
+      return;
+    }
+    const r = S.byId.get(u.id);
+    if (r) A.refreshRecord(r, S.config);
+    toast("Citation update undone.");
+    refreshRecordView(u.stage);
+    return;
+  }
   if (!(await decide([u.id], u.fields))) return;
   toast("Decision undone.");
   if (S.tab === u.stage && Core.screeningOpen(S.config)) {
     refreshScreen(u.stage);
     if (S.view[u.stage].order.includes(u.id)) select(u.stage, u.id);
   }
+}
+
+// ---------------------------------------------------------------- citation (BibTeX) and files
+
+/** The record a screening or extraction step shows. */
+function shownRecord(stage) {
+  const id = stage === "extract" ? S.ex.current : S.view[stage] && S.view[stage].current;
+  return id != null ? S.byId.get(id) : null;
+}
+
+/** Redraw a step after a record's metadata or files changed. */
+function refreshRecordView(stage) {
+  if (S.tab !== stage) return;
+  if (stage === "extract") {
+    renderExList();
+    renderExDetail();
+  } else if (Core.screeningOpen(S.config)) refreshScreen(stage);
+}
+
+/**
+ * The record's citation as BibTeX (Zotero's own export, abstract included) in a popup. The reviewer corrects
+ * it or pastes the publisher's entry; the fields that differ are listed, each can be left out, and Update
+ * writes them to the Zotero item. Fields the BibTeX leaves out are kept. Undo (or Ctrl+Z) puts the item back.
+ */
+async function openCitation(stage, rec) {
+  const r = rec || shownRecord(stage);
+  if (!r || modalOpen) return;
+  let original;
+  try {
+    original = await A.exportBibTeX(r.id);
+  } catch (e) {
+    fail(e);
+    return;
+  }
+  const ta = h("textarea", { class: "bibtex", spellcheck: "false", "aria-label": "BibTeX of the record" });
+  ta.value = original;
+  const box = h("div", { class: "cite-changes", "aria-live": "polite" });
+  const st = { seq: 0, pending: true, entries: [], diff: null, changeType: false, off: new Set(), timer: null };
+  let okBtn = null;
+  const picked = () => (st.diff ? st.diff.rows.filter((x) => (x.kind === "type" ? st.changeType : !st.off.has(x.key))) : []);
+  const paintButton = () => {
+    if (!okBtn) return;
+    const n = picked().length;
+    okBtn.disabled = st.pending || !S.editable || !n;
+    okBtn.textContent = n ? `Update record (${n})` : "Update record";
+  };
+  const value = (v, cls) => (v ? h("div", { class: `cv ${cls}`, title: v }, v) : h("div", { class: `cv ${cls} none` }, "(empty)"));
+  const row = (x) => {
+    const on = x.kind === "type" ? st.changeType : !st.off.has(x.key);
+    const cb = h("input", { type: "checkbox", checked: on, disabled: !S.editable, "aria-label": `Update ${x.label}` });
+    cb.addEventListener("change", () => {
+      if (x.kind === "type") {
+        st.changeType = cb.checked;
+        check(); // the fields are matched again for the new type
+      } else {
+        if (cb.checked) st.off.delete(x.key);
+        else st.off.add(x.key);
+        tr.classList.toggle("off", !cb.checked);
+        paintButton();
+      }
+    });
+    const tr = h("tr", { class: on ? "" : "off", "data-key": x.key },
+      h("td", { class: "cb" }, cb),
+      h("td", { class: "f" }, x.label,
+        x.kind === "type" ? h("div", { class: "hint" }, x.lost.length ? `Drops ${x.lost.join(", ")}` : "Keeps every field") : null),
+      h("td", null, value(x.from, "from")),
+      h("td", { class: "arrow" }, "→"),
+      h("td", null, value(x.to, "to")));
+    tr.addEventListener("click", (e) => { if (e.target !== cb && !cb.disabled) cb.click(); });
+    return tr;
+  };
+  const paint = () => {
+    clear(box);
+    box.classList.toggle("stale", st.pending);
+    if (st.pending && !st.diff && !st.entries.length) box.append(h("p", { class: "hint" }, "Reading the BibTeX…"));
+    else if (!st.entries.length) {
+      box.append(callout("err", "warn", "No BibTeX entry found", "Paste or write one entry, starting with @article{…, @inproceedings{… or similar."));
+    } else {
+      const d = st.diff;
+      if (!d.rows.length) box.append(h("p", { class: "cite-same" }, icon("check"), "The Zotero record already matches this BibTeX."));
+      else {
+        box.append(h("div", { class: "section-label" }, "Changes to the Zotero record"),
+          h("table", { class: "cite-diff" }, h("tbody", null, d.rows.map(row))));
+      }
+      const notes = [];
+      if (st.entries.length > 1) notes.push(`Only the first of the ${st.entries.length} entries is used.`);
+      if (d.skipped.length) notes.push(`Not used (no such field in a ${d.typeLabel}): ${d.skipped.join(", ")}.`);
+      if (!S.editable) notes.push("This library is read-only: the record can’t be updated.");
+      if (notes.length) box.append(h("p", { class: "hint cite-notes" }, notes.join(" ")));
+    }
+    paintButton();
+  };
+  async function check() {
+    const seq = ++st.seq;
+    st.pending = true;
+    paintButton();
+    let entries = [];
+    try {
+      entries = await A.parseBibTeX(ta.value);
+    } catch (e) {
+      entries = [];
+    }
+    if (seq !== st.seq) return;
+    st.entries = entries;
+    st.diff = entries.length ? A.citationDiff(r.id, entries[0], { changeType: st.changeType }) : null;
+    st.pending = false;
+    paint();
+  }
+  ta.addEventListener("input", () => {
+    clearTimeout(st.timer);
+    st.pending = true;
+    box.classList.add("stale");
+    paintButton();
+    st.timer = setTimeout(check, 350);
+  });
+  const tools = h("div", { class: "cite-tools" },
+    btn("Copy", () => {
+      Zotero.Utilities.Internal.copyTextToClipboard(ta.value);
+      toast("BibTeX copied to the clipboard.");
+    }, "sm", { icon: "copy" }),
+    btn("Reset", () => {
+      ta.value = original;
+      check();
+    }, "sm", { icon: "undo", title: "Back to the BibTeX of the Zotero record" }),
+    h("span", { class: "hint" }, "Correct the fields or paste the publisher’s BibTeX. Fields left out are kept."));
+  let files = null;
+  const paintFiles = () => {
+    clear(files);
+    const what = r.files ? (r.pdf > 1 ? `${r.pdf} PDFs attached` : r.pdf ? "PDF attached" : r.files > 1 ? `${r.files} files attached` : "File attached") : "No full text attached";
+    files.append(icon("file"), h("span", { class: "grow" }, what),
+      btn("Attach file…", async () => { if (await attachFullText(stage, r)) paintFiles(); }, "sm", { icon: "plus", disabled: !S.editable, busy: true }),
+      r.files ? btn("Open", () => openFile(r.id), "sm", { icon: "eye" })
+        : btn("Find full text", async () => { await findFullText(stage, r); paintFiles(); }, "sm", { icon: "search", disabled: !S.editable, busy: true }));
+  };
+  if (stage === "ft" || stage === "extract") {
+    files = h("div", { class: "cite-files" });
+    paintFiles();
+  }
+  const shown = modal({
+    title: "Citation",
+    body: [h("div", { class: "cite-sub" }, truncate(r.title || "(untitled)", 110)), ta, tools, box,
+      files ? [h("div", { class: "section-label" }, "Full text"), files] : null],
+    confirmLabel: "Update record",
+    cancelLabel: "Close",
+    wide: 860,
+    cls: "cite-modal",
+    focus: ta,
+    validate: () => (st.pending ? "Still reading the BibTeX…" : !picked().length ? "Nothing to update." : null),
+    ready: ({ ok }) => {
+      okBtn = ok;
+      paintButton();
+    },
+  });
+  ta.setSelectionRange(0, 0);
+  ta.scrollTop = 0;
+  check();
+  if (!(await shown)) return;
+  clearTimeout(st.timer);
+  const rows = picked();
+  let snap;
+  try {
+    snap = await A.applyCitation(r.id, rows);
+  } catch (e) {
+    fail(e);
+    return;
+  }
+  A.refreshRecord(r, S.config);
+  S.undo = { kind: "citation", stage, id: r.id, snap };
+  const what = rows.map((x) => x.label).join(", ");
+  toast(`Record updated: ${what}.`, { action: { label: "Undo", icon: "undo", onClick: () => undo() } });
+  setStatus(`${truncate(r.title, 70)}: updated ${what}`);
+  refreshRecordView(stage);
+}
+
+async function pickFullTextFile() {
+  const { FilePicker } = ChromeUtils.importESModule("chrome://zotero/content/modules/filePicker.mjs");
+  const fp = new FilePicker();
+  fp.init(window, "Attach the full text", fp.modeOpen);
+  fp.appendFilter("PDF", "*.pdf");
+  fp.appendFilters(fp.filterAll);
+  const rv = await fp.show();
+  return rv === fp.returnOK ? fp.file : null;
+}
+
+/** Pick a file and attach it to the record (a copy goes into Zotero's storage). True when attached. */
+async function attachFullText(stage, r) {
+  if (!S.editable) return false;
+  const path = await pickFullTextFile();
+  if (!path) return false;
+  try {
+    await A.attachFile(r.id, path);
+  } catch (e) {
+    fail(e);
+    return false;
+  }
+  A.refreshRecord(r, S.config);
+  toast("File attached.");
+  setStatus(`${truncate(r.title, 70)}: file attached`);
+  refreshRecordView(stage);
+  return true;
 }
 
 async function openFile(itemID) {
@@ -3404,7 +3640,8 @@ function renderExDetail() {
       h("div", { class: "fc-body" }, h("b", null, r.pdf > 1 ? `${r.pdf} PDFs attached` : r.pdf ? "PDF attached" : "File attached"), h("span", { class: "hint" }, "Opens in its own reader window.")),
       btn("Open", () => openFile(r.id), "primary", { icon: "eye", kbd: "O" }))
     : h("div", { class: "filecard none" }, icon("file"),
-      h("div", { class: "fc-body" }, h("b", null, "No full text attached"), h("span", { class: "hint" }, "Attach the PDF to the item in Zotero.")));
+      h("div", { class: "fc-body" }, h("b", null, "No full text attached"), h("span", { class: "hint" }, "Attach the PDF to read it next to the form.")),
+      btn("Attach file…", () => attachFullText("extract", r), null, { icon: "plus", disabled: !S.editable, busy: true }));
   const head = h("div", { class: "x-head" },
     h("h2", { class: "art-title" }, r.title || "(untitled)"),
     r.creators ? h("div", { class: "art-authors" }, r.creators) : null,
@@ -3413,13 +3650,14 @@ function renderExDetail() {
       r.decision.study ? h("span", { class: "chip", title: "Study ID" }, icon("layers"), r.decision.study) : null,
       Core.effectiveSources(r).map((s) => h("span", { class: "chip", title: "Source" }, icon("database"), s)),
       r.doi ? h("button", { type: "button", class: "chip", title: "Open DOI", onclick: () => Zotero.launchURL(`https://doi.org/${r.doi}`) }, icon("external"), `DOI ${r.doi}`) : null,
+      citationChip("extract", r),
       h("button", { type: "button", class: "chip", onclick: () => showInZotero(r.id) }, icon("zotero"), "Show in Zotero")));
   const form = h("div", { class: "xform", id: "xform" }, ex.fields.map((f) => fieldInput(r, f)));
   pane.append(bar, h("div", { class: "xcontent" },
     h("div", { class: "x-main" }, head, h("div", { class: "section-label" }, "Extraction form"), form),
     h("div", { class: "x-side" }, fileCard,
       h("div", { class: "x-abstract" }, h("div", { class: "section-label" }, "Abstract"),
-        r.abstract ? h("div", { class: "abstract" }, r.abstract) : h("p", { class: "faint" }, "No abstract in Zotero.")))));
+        r.abstract ? h("div", { class: "abstract" }, r.abstract) : noAbstract("extract", r)))));
   autosizeAll(pane);
 }
 
@@ -3554,6 +3792,7 @@ function exKey(e) {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (k === "j" || k === "ArrowDown") exMove(+1);
   else if (k === "k" || k === "ArrowUp") exMove(-1);
+  else if (k === "c") openCitation("extract");
   else if (k === "d") {
     const r = S.byId.get(S.ex.current);
     if (r) toggleExDone(r);
@@ -3850,6 +4089,7 @@ function showShortcuts() {
       row(["K"], "Previous record (also ↑)"),
       row(["O"], `Open the PDF (full text, ${stepLabel("extract").toLowerCase()})`),
       row(["L"], "Type a label for the current record"),
+      row(["C"], "Citation: see the record as BibTeX (abstract included), correct it or paste the publisher’s, update Zotero"),
       row(["/"], "Search the list"),
       row(["Ctrl", "Z"], "Undo the last decision"),
       row(["D"], `Mark the report done or not done (${stepLabel("extract").toLowerCase()})`),
@@ -3928,6 +4168,7 @@ function onKey(e) {
       if (v.picker.decision === "exclude") commitPick(stage);
       else openPicker(stage, "exclude");
     } else if (k === "r") setRqKeys(stage, true);
+    else if (k === "c") openCitation(stage);
     else if (k === "m") act(stage, "maybe");
     else if (k === "u" || k === "0") act(stage, null);
     else if (k === "n" && stage === "ft") act(stage, "not-retrieved");
@@ -3937,6 +4178,7 @@ function onKey(e) {
   } else if (k === "i") act(stage, "include");
   else if (k === "e") act(stage, "exclude");
   else if (k === "r") setRqKeys(stage, true);
+  else if (k === "c") openCitation(stage);
   else if (k === "m") act(stage, "maybe");
   else if (k === "u" || k === "0") act(stage, null);
   else if (k === "n" && stage === "ft") act(stage, "not-retrieved");

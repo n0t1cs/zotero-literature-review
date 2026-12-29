@@ -5,8 +5,8 @@ title: "Literature Review for Zotero"
 abstract: "A Zotero 10 plugin that runs a literature review with a recorded method on a Zotero library or collection: systematic review (PRISMA 2020), scoping review (PRISMA-ScR), systematic mapping study or narrative review. Protocol with a question framework (PICO, PICOS, PICOC, PCC, SPIDER, PEO, SPICE) and research questions, search import per database with its search string, deduplication, title/abstract and full-text screening with criterion-based reasons, data extraction, charting or classification, and the flow diagram with analysis charts."
 authors:
   - alias: n0t1cs
-version: 1.2.3
-date-released: 2026-12-28
+version: 1.3.0
+date-released: 2026-12-29
 license: AGPL-3.0-or-later
 repository-code: "https://github.com/n0t1cs/zotero-literature-review"
 keywords:

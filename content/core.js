@@ -1047,6 +1047,149 @@
     return m ? normDOI(m[1]) : "";
   }
 
+  /** Set (or add) a "Key: value" line in Zotero's Extra field. */
+  function setExtraLine(extra, key, value) {
+    const lines = String(extra || "").split("\n");
+    const re = new RegExp(`^\\s*${key}:`, "i");
+    const i = lines.findIndex((l) => re.test(l));
+    const line = `${key}: ${value}`;
+    if (i >= 0) lines[i] = line;
+    else if (lines.length === 1 && !lines[0].trim()) lines[0] = line;
+    else lines.push(line);
+    return lines.join("\n");
+  }
+
+  // ------------------------------------------------------------ citation (BibTeX)
+
+  /**
+   * The fields of the first BibTeX entry in text: [{ name (lower case), start, end }], where end is just
+   * after the value and its comma. Braces escaped with a backslash do not count, as Zotero writes them.
+   */
+  function bibFields(text) {
+    const s = String(text || "");
+    const m = /@\s*[A-Za-z]+\s*[{(]/.exec(s);
+    if (!m) return [];
+    const close = m[0].endsWith("(") ? ")" : "}";
+    let i = s.indexOf(",", m.index + m[0].length);
+    if (i < 0) return [];
+    i++;
+    const out = [];
+    const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+    for (;;) {
+      ws();
+      if (i >= s.length || s[i] === close) break;
+      const start = i;
+      const nm = /^[A-Za-z][\w:.+-]*/.exec(s.slice(i, i + 80));
+      if (!nm) break;
+      i += nm[0].length;
+      ws();
+      if (s[i] !== "=") break;
+      i++;
+      ws();
+      let valueEnd = i;
+      for (;;) {
+        if (s[i] === "{" || s[i] === '"') {
+          const quote = s[i] === '"';
+          let depth = quote ? 0 : 1;
+          i++;
+          for (; i < s.length; i++) {
+            const ch = s[i];
+            if (ch === "\\") { i++; continue; }
+            if (ch === "{") depth++;
+            else if (ch === "}") {
+              depth--;
+              if (!quote && depth === 0) { i++; break; }
+            } else if (quote && ch === '"' && depth === 0) { i++; break; }
+          }
+        } else {
+          while (i < s.length && !/[,#\s]/.test(s[i]) && s[i] !== close) i++;
+        }
+        valueEnd = i;
+        ws();
+        if (s[i] === "#") { i++; ws(); continue; }
+        break;
+      }
+      let end = valueEnd;
+      if (s[i] === ",") end = ++i;
+      out.push({ name: nm[0].toLowerCase(), start, end });
+      if (i > s.length) break;
+    }
+    return out;
+  }
+
+  /** Remove the named fields (and their lines) from the first BibTeX entry. */
+  function dropBibFields(text, names) {
+    const s = String(text || "");
+    const drop = new Set(names.map((n) => n.toLowerCase()));
+    let out = s;
+    for (const f of bibFields(s).filter((x) => drop.has(x.name)).reverse()) {
+      let a = f.start;
+      let b = f.end;
+      while (a > 0 && (s[a - 1] === " " || s[a - 1] === "\t")) a--;
+      while (b < s.length && (s[b] === " " || s[b] === "\t")) b++;
+      if (s[b] === "\r") b++;
+      if (s[b] === "\n" && (a === 0 || s[a - 1] === "\n")) b++;
+      out = out.slice(0, a) + out.slice(b);
+    }
+    return out;
+  }
+
+  /** Add `name = {},` at the end of the first entry when it has no such field (an empty slot to fill in). */
+  function withEmptyBibField(text, name) {
+    const s = String(text || "");
+    const fs = bibFields(s);
+    if (!fs.length || fs.some((f) => f.name === name)) return s;
+    const last = fs[fs.length - 1];
+    const lineStart = s.lastIndexOf("\n", last.start - 1) + 1;
+    const indent = /^[ \t]*/.exec(s.slice(lineStart, last.start))[0] || "\t";
+    const comma = /,\s*$/.test(s.slice(last.start, last.end)) ? "" : ",";
+    return `${s.slice(0, last.end)}${comma}\n${indent}${name} = {},${s.slice(last.end)}`;
+  }
+
+  /** A field value as compared by the citation check: spacing, page dashes and DOI prefixes do not count. */
+  function citeNorm(field, v) {
+    let s = String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+    if (field === "pages") s = s.replace(/\s*[-\u2010-\u2015\u2212]+\s*/g, "-");
+    else if (field === "DOI") s = normDOI(s) || s.toLowerCase();
+    else if (field === "url") s = s.replace(/\/+$/, "");
+    return s;
+  }
+
+  /** Simple date parts (year, month 1–12, day) of an ISO-like date; the adapter passes Zotero's parser. */
+  function isoDateParts(s) {
+    const m = /(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?/.exec(String(s || ""));
+    return m ? { year: Number(m[1]), month: m[2] ? Number(m[2]) : undefined, day: m[3] ? Number(m[3]) : undefined } : null;
+  }
+
+  /**
+   * True when the new date says nothing the current one contradicts: same year, and the same month and day
+   * where the new one has them. BibTeX keeps only year and month, so "2020-03" must not undo "2020-03-15".
+   */
+  function citeSameDate(cur, next, parse = isoDateParts) {
+    const b = parse(next);
+    if (!b || !b.year) return citeNorm("date", cur) === citeNorm("date", next);
+    const a = parse(cur);
+    if (!a || a.year !== b.year) return false;
+    if (b.month && b.month !== a.month) return false;
+    if (b.day && b.day !== a.day) return false;
+    return true;
+  }
+
+  /** Creators in Zotero's JSON form, as a comparable key and as a short readable list. */
+  function creatorsKey(list) {
+    return (list || []).map((c) => [c.creatorType || "author", String(c.lastName || c.name || "").trim(), String(c.firstName || "").trim()].join("|")).join("\n");
+  }
+
+  function creatorsText(list, max = 6) {
+    const xs = (list || []).map((c) => {
+      const last = String(c.lastName || c.name || "").trim();
+      const first = String(c.firstName || "").trim();
+      const role = c.creatorType && c.creatorType !== "author" ? ` (${c.creatorType})` : "";
+      return (first ? `${last}, ${first}` : last) + role;
+    });
+    return xs.length > max ? `${xs.slice(0, max).join("; ")}; +${xs.length - max} more` : xs.join("; ");
+  }
+
   function normTitle(s) {
     return String(s || "")
       .replace(/<[^>]+>/g, "")
@@ -2040,7 +2183,8 @@
     emptyProtocol, defaultProtocol, addDefaultCriteria, unchangedDefaults, normalizeProtocol, nextProtocolId, renumberDraft, isRegistered, protocolProblems, protocolDiff, protocolMarkdown,
     tagPrefix, isValidCode, slugCode, parseDecision, emptyDecision, tagEdits, reviewCodes, columnCell,
     normalizeSearches, addSearch, addSearchFile, sourceSearches, sourceDoc, syncSearchDocs,
-    normDOI, extractPMID, extractDOIFromExtra, normTitle, parseYear,
+    normDOI, extractPMID, extractDOIFromExtra, setExtraLine, normTitle, parseYear,
+    bibFields, dropBibFields, withEmptyBibField, citeNorm, isoDateParts, citeSameDate, creatorsKey, creatorsText,
     findDuplicateGroups,
     cleanLabel, normalizeLabels, syncLabels, isIncludedReport, labelSummary,
     mergedSources, originsOf, syncMerged, recordMerge, countUncountedMerges,

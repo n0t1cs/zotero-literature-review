@@ -81,6 +81,7 @@ const ICONS = {
   flow: "M7 3h6v4H7z M3 13h6v4H3z M11 13h6v4h-6z M10 7v3 M6 13v-3h8v3",
   zotero: "M5 4.5h10L5 15.5h10",
   tag: "M3 3.5h6.5l7.5 7.5-6 6-7.5-7.5z M6.8 6.8h.01",
+  braces: "M7.5 3.5C5.5 3.5 6 5 6 7c0 1.6-.8 2.5-2 3 1.2.5 2 1.4 2 3 0 2-.5 3.5 1.5 3.5 M12.5 3.5c2 0 1.5 1.5 1.5 3.5 0 1.6.8 2.5 2 3-1.2.5-2 1.4-2 3 0 2 .5 3.5-1.5 3.5",
   shield: "M10 2.5l6 2.5v4.5c0 4-2.6 6.8-6 8-3.4-1.2-6-4-6-8V5z M7.3 10l2 2 3.5-4",
 };
 
@@ -297,13 +298,14 @@ let modalOpen = false;
  * Show a modal dialog. body: node(s). Returns a Promise resolving to true (confirm) / false (cancel).
  * validate(): return an error string to keep the dialog open.
  */
-function modal({ title, body, confirmLabel = "OK", cancelLabel = "Cancel", danger, validate, focus, wide }) {
+function modal({ title, body, confirmLabel = "OK", cancelLabel = "Cancel", danger, validate, focus, wide, cls, ready }) {
   return new Promise((resolve) => {
     closePop();
     const err = h("div", { class: "err small", style: "margin-top:8px" });
     const ok = h("button", { type: "button", class: `btn ${danger ? "danger" : "primary"}` }, confirmLabel);
     const cancel = cancelLabel ? h("button", { type: "button", class: "btn" }, cancelLabel) : null;
-    const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true", style: wide ? "width:min(680px, calc(100vw - 40px))" : null },
+    const box = h("div", { class: `modal${cls ? ` ${cls}` : ""}`, role: "dialog", "aria-modal": "true",
+      style: wide ? `width:min(${typeof wide === "number" ? wide : 680}px, calc(100vw - 40px))` : null },
       h("h3", null, title),
       h("div", { class: "modal-body" }, body, err),
       h("div", { class: "modal-actions" }, cancel, ok));
@@ -317,6 +319,7 @@ function modal({ title, body, confirmLabel = "OK", cancelLabel = "Cancel", dange
       resolve(v);
     };
     const tryOk = () => {
+      if (ok.disabled) return;
       const msg = validate ? validate() : null;
       if (msg) {
         err.textContent = msg;
@@ -329,7 +332,8 @@ function modal({ title, body, confirmLabel = "OK", cancelLabel = "Cancel", dange
         e.preventDefault();
         e.stopPropagation();
         done(false);
-      } else if (e.key === "Enter" && !(e.target && e.target.localName === "textarea" && !e.ctrlKey && !e.metaKey)) {
+      } else if (e.key === "Enter" && !(e.target && e.target.localName === "textarea" && !e.ctrlKey && !e.metaKey)
+        && !(e.target && e.target.localName === "button" && e.target !== ok)) {
         e.preventDefault();
         e.stopPropagation();
         tryOk();
@@ -343,6 +347,7 @@ function modal({ title, body, confirmLabel = "OK", cancelLabel = "Cancel", dange
     document.addEventListener("keydown", onKey, true);
     document.body.append(back);
     modalOpen = true;
+    if (ready) ready({ ok, close: done });
     (focus || ok).focus();
   });
 }

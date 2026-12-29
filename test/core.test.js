@@ -890,3 +890,39 @@ test("import progress: records are counted from each format's record marker", ()
   assert.equal(C.countImportRecords(""), null);
   assert.equal(C.countImportRecords(null), null);
 });
+
+test("citation: BibTeX fields are found, dropped and an empty abstract slot added", () => {
+  const z = "@article{moreau_spad-based_2020,\n\ttitle = {{SPAD}-based imaging: \\{braces\\} \\& 50\\% claims},\n\tabstract = {Line one.\nLine {two} with \"quotes\".},\n"
+    + "\tauthor = {Moreau, L{\\'e}a and Okafor, Jo},\n\tmonth = mar,\n\tyear = {2020},\n\tkeywords = {lidar, prisma:st:ta=include},\n\tpages = {102--107},\n}";
+  assert.deepEqual(C.bibFields(z).map((f) => f.name), ["title", "abstract", "author", "month", "year", "keywords", "pages"], "braces, escapes, line breaks and bare values");
+  const dropped = C.dropBibFields(z, ["keywords", "file"]);
+  assert.ok(!/keywords|prisma:/.test(dropped) && /\tyear = \{2020\},\n\tpages = \{102--107\},\n\}$/.test(dropped), "the tag line goes, the lines around it stay");
+  assert.equal(C.dropBibFields(z, ["abstract"]).includes("Line two"), false, "a value over several lines goes whole");
+  const slot = C.withEmptyBibField(C.dropBibFields(z, ["abstract"]), "abstract");
+  assert.ok(/\tpages = \{102--107\},\n\tabstract = \{\},\n\}$/.test(slot), slot);
+  assert.equal(C.withEmptyBibField(z, "abstract"), z, "an abstract already there: unchanged");
+  const pasted = '@InProceedings ( k2 ,\n  title = "A " # {B} # " C",\n  year = 2021,\n  pages = "1--8"\n)';
+  assert.deepEqual(C.bibFields(pasted).map((f) => f.name), ["title", "year", "pages"], "quotes, # joins, parentheses, no trailing comma");
+  assert.ok(/pages = "1--8",\n  abstract = \{\},\n\)$/.test(C.withEmptyBibField(pasted, "abstract")), "a comma is added after the last field when it has none");
+  assert.deepEqual(C.bibFields("not bibtex"), []);
+});
+
+test("citation: values compare without false changes", () => {
+  assert.equal(C.citeSameDate("2020-03-15", "2020-03"), true, "BibTeX keeps year and month: the day is not undone");
+  assert.equal(C.citeSameDate("2020-03-15", "2020"), true);
+  assert.equal(C.citeSameDate("2020-03-15", "2020-04"), false);
+  assert.equal(C.citeSameDate("2020", "2020-03-15"), false, "a more precise date is a change");
+  assert.equal(C.citeSameDate("", "2021"), false);
+  assert.equal(C.citeNorm("pages", "102–107"), C.citeNorm("pages", "102 - 107"));
+  assert.equal(C.citeNorm("DOI", "https://doi.org/10.1000/ABC"), C.citeNorm("DOI", "10.1000/abc"));
+  assert.equal(C.citeNorm("title", " A  title\n"), "A title");
+  assert.notEqual(C.citeNorm("title", "A Title"), C.citeNorm("title", "A title"), "case is a real correction");
+  assert.equal(C.setExtraLine("", "PMID", "1"), "PMID: 1");
+  assert.equal(C.setExtraLine("Note: x\npmid: 2", "PMID", "3"), "Note: x\nPMID: 3");
+  assert.equal(C.setExtraLine("Note: x", "PMID", "3"), "Note: x\nPMID: 3");
+  const a = [{ firstName: "Léa", lastName: "Moreau", creatorType: "author" }, { name: "Ørsted", creatorType: "author" }];
+  assert.equal(C.creatorsKey(a), C.creatorsKey([{ firstName: " Léa ", lastName: "Moreau", creatorType: "author" }, { lastName: "Ørsted", fieldMode: 1, creatorType: "author" }]));
+  assert.notEqual(C.creatorsKey(a), C.creatorsKey(a.slice(0, 1)));
+  assert.equal(C.creatorsText([...a, { firstName: "Kim", lastName: "Ng", creatorType: "editor" }]), "Moreau, Léa; Ørsted; Ng, Kim (editor)");
+  assert.equal(C.creatorsText(Array.from({ length: 8 }, (_, i) => ({ lastName: `A${i}` }))), "A0; A1; A2; A3; A4; A5; +2 more");
+});

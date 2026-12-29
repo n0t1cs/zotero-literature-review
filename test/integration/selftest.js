@@ -345,6 +345,13 @@ async function run() {
   const labIn = rw.document.activeElement;
   ok("'l' focuses the label field of the current record", labIn && labIn.id === "label-add-ft", labIn && labIn.id);
   labIn.value = "  Field   trials ";
+  // a change to a record from elsewhere (sync, Zotero's item pane) redraws the window: the field being typed stays
+  const fx = Zotero.Items.get(I.F.id);
+  fx.setField("extra", "Touched by the test");
+  await fx.saveTx();
+  await Zotero.Promise.delay(500);
+  ok("a background redraw keeps the label being typed", labIn.isConnected && rw.document.activeElement === labIn && labIn.value === "  Field   trials ",
+    { connected: labIn.isConnected, focused: rw.document.activeElement && rw.document.activeElement.id, value: labIn.value });
   labIn.dispatchEvent(new rw.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await waitFor(() => tagsOf(I.A).includes("prisma:st:label=Field trials"), 5000, "label typed on record");
   ok("typed label is created and applied (prisma:st:label=Field trials)", true);
@@ -1077,6 +1084,132 @@ async function run() {
       && !tagsOfK(itB).some((t) => /ta=/.test(t)), { picked, tags: tagsOfK(itB) });
     kpress("Escape");
     kw.close();
+  }
+
+  // C: the record's citation as BibTeX in a popup; corrections update the Zotero item, Undo puts it back
+  {
+    const cc = await mkColl("Citation test");
+    const ci = new Zotero.Item("journalArticle");
+    ci.libraryID = libraryID;
+    for (const [k, val] of Object.entries({ title: "Drone-based thermal inspection of turbine blades", date: "2016-05-12", publicationTitle: "Wind Energy",
+      volume: "19", issue: "4", pages: "611-620", DOI: "10.1002/we.0001", ISSN: "1095-4244", journalAbbreviation: "Wind Energ." })) ci.setField(k, val);
+    ci.setCreators([{ firstName: "Ana", lastName: "Silva", creatorType: "author" }, { firstName: "Tom", lastName: "Berg", creatorType: "author" }]);
+    ci.setCollections([cc.id]);
+    for (const t of ["lidar", "prisma:ct:ta=include", "prisma:ct:ta-reason=IC1"]) ci.addTag(t);
+    await ci.saveTx();
+    const cCfg = Core.normalizeConfig(Object.assign(Core.defaultConfig({ name: "Citation test", code: "ct", collectionKey: cc.key }), {
+      sourceMode: "single", singleSource: "Scopus",
+      protocol: {
+        objective: "Citations", rqs: [{ id: "RQ1", text: "Question" }],
+        include: [{ id: "IC1", text: "Primary study" }], exclude: [{ id: "EC1", text: "Not primary" }],
+        registeredAt: new Date().toISOString(),
+      },
+    }));
+    await A.saveReview(libraryID, cCfg, null, null);
+    const cw = Zotero.PrismaPipeline.openReview(win, libraryID, cc.key);
+    await waitFor(() => cw.document && cw.document.querySelector('#steps button[data-tab="ta"]'), 15000, "citation review");
+    cw.document.querySelector('#steps button[data-tab="ta"]').click();
+    await waitFor(() => cw.document.querySelector("#side-ta .facet"), 8000, "citation TA");
+    [...cw.document.querySelectorAll("#side-ta .facet")].find((b) => b.querySelector(".facet-label").textContent === "All").click();
+    await waitFor(() => cw.document.querySelector(`#list-ta .rec[data-id="${ci.id}"]`), 5000, "citation record");
+    cw.document.querySelector(`#list-ta .rec[data-id="${ci.id}"]`).click();
+    await Zotero.Promise.delay(300);
+    ok("the record shows a Citation button, and a link to add the missing abstract",
+      !!cw.document.querySelector("#detail-ta .cite-chip") && /Add it in the citation/.test(cw.document.querySelector("#detail-ta .d-abstract").textContent));
+    const cpress = (k, o = {}) => cw.document.dispatchEvent(new cw.KeyboardEvent("keydown", Object.assign({ key: k, bubbles: true }, o)));
+    const settled = () => waitFor(() => { const b = cw.document.querySelector(".cite-changes"); return b && !b.classList.contains("stale") && b.textContent; }, 8000, "citation check");
+    const okBtn = () => cw.document.querySelector(".cite-modal .modal-actions .btn.primary");
+    const ctext = () => cw.document.querySelector(".cite-modal textarea.bibtex");
+    const paste = async (text) => {
+      ctext().value = text;
+      ctext().dispatchEvent(new cw.Event("input", { bubbles: true }));
+      await Zotero.Promise.delay(450);
+      await settled();
+    };
+    const rowKeys = () => [...cw.document.querySelectorAll(".cite-diff tr")].map((t) => t.dataset.key);
+    cpress("c");
+    await waitFor(() => ctext(), 8000, "citation popup");
+    await settled();
+    const bib = ctext().value;
+    ok("C opens the record as BibTeX: Zotero's export, an empty abstract slot, no tags (they hold the decisions)",
+      /^@article\{/.test(bib) && /author = \{Silva, Ana and Berg, Tom\}/.test(bib) && /abstract = \{\}/.test(bib) && !/keywords|prisma:|lidar/.test(bib), bib);
+    ok("…unchanged, it matches the record and Update is off (no change from the date or page dashes)",
+      /already matches/.test(cw.document.querySelector(".cite-changes").textContent) && okBtn().disabled, cw.document.querySelector(".cite-changes").textContent);
+    await paste("@article{silva2016,\n author = {Silva, Ana and Berg, Tom and Okafor, Jo},\n title = {Drone-based thermal inspection of turbine blades},\n"
+      + " journal = {Wind Energy},\n year = {2016},\n month = may,\n pages = {611--620},\n doi = {10.1002/we.1888},\n"
+      + " abstract = {Thermal cameras on drones find blade defects. We report 41 inspections, with 95\\% detection.}\n}");
+    ok("a pasted publisher entry lists only what differs: authors, DOI, abstract", JSON.stringify(rowKeys()) === JSON.stringify(["creators", "field:DOI", "field:abstractNote"])
+      && okBtn().textContent === "Update record (3)", { rows: rowKeys(), ok: okBtn().textContent });
+    cw.document.querySelector('.cite-diff tr[data-key="field:DOI"] input').click();
+    await Zotero.Promise.delay(100);
+    ok("unticking a row leaves it out", okBtn().textContent === "Update record (2)", okBtn().textContent);
+    okBtn().click();
+    await waitFor(() => Zotero.Items.get(ci.id).getField("abstractNote"), 8000, "citation update").catch(() => {});
+    const after = Zotero.Items.get(ci.id);
+    ok("Update writes the ticked fields to Zotero; the DOI and every tag are kept",
+      after.getField("abstractNote") === "Thermal cameras on drones find blade defects. We report 41 inspections, with 95% detection."
+      && after.getCreators().length === 3 && after.getField("DOI") === "10.1002/we.0001"
+      && JSON.stringify(after.getTags().map((t) => t.tag).sort()) === JSON.stringify(["lidar", "prisma:ct:ta-reason=IC1", "prisma:ct:ta=include"]),
+      { abstract: after.getField("abstractNote"), creators: after.getCreators().length, doi: after.getField("DOI"), tags: after.getTags() });
+    await Zotero.Promise.delay(300);
+    ok("…and the record on screen shows the new abstract and authors", /Thermal cameras/.test(cw.document.querySelector("#detail-ta .d-abstract").textContent)
+      && /Okafor/.test(cw.document.querySelector("#detail-ta .art-authors").textContent), cw.document.querySelector("#detail-ta .art-authors")?.textContent);
+    cpress("z", { ctrlKey: true });
+    await waitFor(() => !Zotero.Items.get(ci.id).getField("abstractNote"), 8000, "citation undo").catch(() => {});
+    ok("Ctrl+Z puts the record back", !Zotero.Items.get(ci.id).getField("abstractNote") && Zotero.Items.get(ci.id).getCreators().length === 2);
+    // a conference paper: the type change is offered, off by default; ticked, the fields follow the new type
+    cpress("c");
+    await waitFor(() => ctext(), 8000, "citation popup 2");
+    await settled();
+    await paste("@inproceedings{silva2016c,\n author = {Silva, Ana and Berg, Tom},\n title = {Drone-based thermal inspection of turbine blades},\n"
+      + " booktitle = {Proceedings of Wind Europe 2016},\n year = {2016}\n}");
+    const typeRow = cw.document.querySelector('.cite-diff tr[data-key="itemType"]');
+    ok("another entry type is offered as a type change, off by default, naming the fields it drops",
+      !!typeRow && !typeRow.querySelector("input").checked && /Drops Journal Abbr/.test(typeRow.textContent) && okBtn().textContent === "Update record (1)", { rows: rowKeys(), type: typeRow?.textContent });
+    typeRow.querySelector("input").click();
+    await Zotero.Promise.delay(200);
+    await settled();
+    ok("ticked, the venue maps to the conference paper's Proceedings Title", rowKeys().includes("field:proceedingsTitle") && okBtn().textContent === "Update record (2)", rowKeys());
+    okBtn().click();
+    await waitFor(() => Zotero.Items.get(ci.id).itemTypeID === Zotero.ItemTypes.getID("conferencePaper"), 8000, "type change").catch(() => {});
+    ok("Update changes the type", Zotero.Items.get(ci.id).itemTypeID === Zotero.ItemTypes.getID("conferencePaper")
+      && Zotero.Items.get(ci.id).getField("proceedingsTitle") === "Proceedings of Wind Europe 2016");
+    cpress("z", { ctrlKey: true });
+    await waitFor(() => Zotero.Items.get(ci.id).itemTypeID === Zotero.ItemTypes.getID("journalArticle"), 8000, "type undo").catch(() => {});
+    const back = Zotero.Items.get(ci.id);
+    ok("…and Undo restores the journal article with every field", back.itemTypeID === Zotero.ItemTypes.getID("journalArticle")
+      && back.getField("issue") === "4" && back.getField("journalAbbreviation") === "Wind Energ." && back.getField("publicationTitle") === "Wind Energy",
+      { type: back.itemType, issue: back.getField("issue"), abbr: back.getField("journalAbbreviation"), pub: back.getField("publicationTitle") });
+    // not BibTeX
+    cpress("c");
+    await waitFor(() => ctext(), 8000, "citation popup 3");
+    await settled();
+    await paste("Silva A, Berg T. Drone-based thermal inspection. Wind Energy 2016.");
+    ok("text that is not BibTeX: says so, Update stays off", /No BibTeX entry found/.test(cw.document.querySelector(".cite-changes").textContent) && okBtn().disabled);
+    cpress("Escape");
+    await Zotero.Promise.delay(200);
+    // full text: Attach file… puts the picked file on the record
+    cw.document.querySelector('#steps button[data-tab="ft"]').click();
+    await waitFor(() => cw.document.querySelector(`#list-ft .rec[data-id="${ci.id}"]`), 8000, "citation FT record");
+    cw.document.querySelector(`#list-ft .rec[data-id="${ci.id}"]`).click();
+    await Zotero.Promise.delay(300);
+    const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"];
+    let pdf = "%PDF-1.4\n";
+    const offs = [];
+    objs.forEach((o, i) => { offs.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xref = pdf.length;
+    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map((n) => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    const pdfPath = PathUtils.join(Zotero.getTempDirectory().path, `lr-fulltext-${Date.now()}.pdf`);
+    await IOUtils.writeUTF8(pdfPath, pdf);
+    cw.pickFullTextFile = async () => pdfPath;
+    const attachBtn = [...cw.document.querySelectorAll("#detail-ft .filecard button")].find((b) => /Attach file/.test(b.textContent));
+    ok("full text: the empty file card offers Attach file…", !!attachBtn);
+    if (attachBtn) attachBtn.click();
+    await waitFor(() => Zotero.Items.get(ci.id).getAttachments().length === 1, 10000, "attach").catch(() => {});
+    await Zotero.Promise.delay(400);
+    ok("Attach file… adds the PDF to the record and the card says so", Zotero.Items.get(ci.id).getAttachments().length === 1
+      && /PDF attached/.test(cw.document.querySelector("#detail-ft .filecard").textContent), cw.document.querySelector("#detail-ft .filecard")?.textContent);
+    cw.close();
   }
   await IOUtils.remove(tmp, { recursive: true }).catch(() => {});
 

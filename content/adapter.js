@@ -117,16 +117,8 @@
       }
       const records = [];
       for (const { item, memberships } of scope.values()) {
-        const extra = field(item, "extra");
         const catalog = field(item, "libraryCatalog");
         const tags = item.getTags().map((t) => t.tag);
-        const abstract = field(item, "abstractNote");
-        const doi = Core.normDOI(field(item, "DOI")) || Core.extractDOIFromExtra(extra);
-        const pmid = Core.extractPMID(extra);
-        const venue = field(item, "publicationTitle") || field(item, "proceedingsTitle")
-          || field(item, "bookTitle") || field(item, "conferenceName") || field(item, "publisher")
-          || field(item, "university") || field(item, "repository");
-        const creators = formatCreators(item);
         const att = attachmentInfo(item);
         const replaces = [];
         for (const uri of item.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate)) {
@@ -138,33 +130,47 @@
           : config.sourceMode === "single"
             ? [config.singleSource || "Database search"]
             : [catalog.trim() || Core.UNASSIGNED];
-        records.push({
+        const rec = {
           id: item.id,
           key: item.key,
-          title: field(item, "title").replace(/<[^>]+>/g, ""),
-          creators,
-          year: Core.parseYear(field(item, "date")),
-          venue,
-          doi,
-          pmid,
-          abstract,
-          url: field(item, "url"),
-          itemType: Zotero.ItemTypes.getLocalizedString(item.itemTypeID),
           dateAdded: item.dateAdded,
           sources,
           memberships: [...memberships].sort(),
           catalog: catalog.trim(),
           replaces,
-          itemTypeID: item.itemTypeID,
           tags,
           decision: Core.parseDecision(tags, config.code),
           pdf: att.pdf,
           files: att.files,
-          score: (doi ? 2 : 0) + (abstract ? 2 : 0) + (att.pdf ? 3 : att.files ? 2 : 0) + (pmid ? 1 : 0)
-            + (venue ? 1 : 0) + Math.min(item.getCreators().length, 3) / 3,
-        });
+        };
+        records.push(Object.assign(rec, recordMeta(item, att)));
       }
       return records;
+    }
+
+    /** The bibliographic part of a record (what a citation update can change). */
+    function recordMeta(item, att) {
+      const extra = field(item, "extra");
+      const abstract = field(item, "abstractNote");
+      const doi = Core.normDOI(field(item, "DOI")) || Core.extractDOIFromExtra(extra);
+      const pmid = Core.extractPMID(extra);
+      const venue = field(item, "publicationTitle") || field(item, "proceedingsTitle")
+        || field(item, "bookTitle") || field(item, "conferenceName") || field(item, "publisher")
+        || field(item, "university") || field(item, "repository");
+      return {
+        title: field(item, "title").replace(/<[^>]+>/g, ""),
+        creators: formatCreators(item),
+        year: Core.parseYear(field(item, "date")),
+        venue,
+        doi,
+        pmid,
+        abstract,
+        url: field(item, "url"),
+        itemType: Zotero.ItemTypes.getLocalizedString(item.itemTypeID),
+        itemTypeID: item.itemTypeID,
+        score: (doi ? 2 : 0) + (abstract ? 2 : 0) + (att.pdf ? 3 : att.files ? 2 : 0) + (pmid ? 1 : 0)
+          + (venue ? 1 : 0) + Math.min(item.getCreators().length, 3) / 3,
+      };
     }
 
     /**
@@ -251,7 +257,182 @@
       const att = attachmentInfo(item);
       rec.pdf = att.pdf;
       rec.files = att.files;
-      return rec;
+      return Object.assign(rec, recordMeta(item, att));
+    }
+
+    // ------------------------------------------------------------ citation (BibTeX) and files
+
+    const BIBTEX = "9cb70025-a888-4a29-a210-93ec52da40d4"; // Zotero's own BibTeX translator
+    const CITE_SKIP = new Set(["itemType", "creators", "notes", "tags", "seeAlso", "attachments", "itemID", "key", "version",
+      "dateAdded", "dateModified", "collections", "relations", "deleted", "accessDate", "libraryCatalog", "extra"]);
+
+    async function translatorsReady() {
+      try {
+        if (Zotero.Translators.get(BIBTEX)) return;
+      } catch (e) {
+        // not loaded yet (early in a session)
+      }
+      await Zotero.Translators.init();
+    }
+
+    /**
+     * The item as Zotero's BibTeX export writes it, without its tags (keywords: they hold the review's
+     * decisions) or file paths, and with an empty abstract slot when there is no abstract.
+     */
+    async function exportBibTeX(itemID) {
+      await translatorsReady();
+      const tr = new Zotero.Translate.Export();
+      tr.setItems([Zotero.Items.get(itemID)]);
+      tr.setTranslator(BIBTEX);
+      tr.setDisplayOptions({ exportCharset: "UTF-8", exportNotes: false, exportFileData: false, useJournalAbbreviation: false });
+      await tr.translate();
+      const text = Core.dropBibFields(String(tr.string || "").trim(), ["keywords", "file"]);
+      return Core.withEmptyBibField(text, "abstract");
+    }
+
+    /** BibTeX text → the entries Zotero reads from it (plain objects, nothing saved). */
+    async function parseBibTeX(text) {
+      if (!/@\s*[A-Za-z]+\s*[{(]/.test(text || "")) return [];
+      await translatorsReady();
+      const tr = new Zotero.Translate.Import();
+      tr.setString(text);
+      tr.setTranslator(BIBTEX);
+      let items;
+      try {
+        items = await tr.translate({ libraryID: false, saveAttachments: false });
+      } catch (e) {
+        return [];
+      }
+      return (items || []).filter((x) => x && x.itemType && !["note", "attachment", "annotation"].includes(x.itemType));
+    }
+
+    /** Field name in toType for a field read as fromType (same field, or its equivalent through the base field). */
+    function fieldFor(name, fromTypeID, toTypeID) {
+      const id = Zotero.ItemFields.getID(name);
+      if (!id) return null;
+      if (Zotero.ItemFields.isValidForType(id, toTypeID)) return Zotero.ItemFields.getName(id);
+      const base = Zotero.ItemFields.isBaseField(id) ? id : Zotero.ItemFields.getBaseIDFromTypeAndField(fromTypeID, id);
+      if (!base) return null;
+      const t = Zotero.ItemFields.getFieldIDFromTypeAndBase(toTypeID, base);
+      return t ? Zotero.ItemFields.getName(t) : null;
+    }
+
+    /** Creators as the API JSON Zotero saves, with types the item type accepts (else its primary type). */
+    function fitCreators(list, typeID) {
+      const primary = Zotero.CreatorTypes.getName(Zotero.CreatorTypes.getPrimaryIDForType(typeID));
+      return (list || []).map((c) => {
+        const tid = Zotero.CreatorTypes.getID(c.creatorType || "author");
+        const creatorType = tid && Zotero.CreatorTypes.isValidForItemType(tid, typeID) ? Zotero.CreatorTypes.getName(tid) : primary;
+        const single = c.fieldMode === 1 || (c.name && !c.lastName);
+        return single ? { name: String(c.name || c.lastName || "").trim(), creatorType }
+          : { firstName: String(c.firstName || "").trim(), lastName: String(c.lastName || "").trim(), creatorType };
+      }).filter((c) => c.name || c.lastName || c.firstName);
+    }
+
+    function zDateParts(s) {
+      if (!String(s || "").trim()) return null;
+      const d = Zotero.Date.strToDate(String(s));
+      return d && d.year ? { year: Number(d.year), month: d.month != null ? Number(d.month) + 1 : undefined, day: d.day ? Number(d.day) : undefined } : null;
+    }
+
+    /**
+     * What a BibTeX entry would change on the item: [{ key, label, from, to, ... }]. Only fields the entry
+     * has (and not empty) count; everything else is kept. changeType: compare as the entry's item type.
+     */
+    function citationDiff(itemID, entry, { changeType = false } = {}) {
+      const item = Zotero.Items.get(itemID);
+      const curTypeID = item.itemTypeID;
+      const entryTypeID = Zotero.ItemTypes.getID(entry.itemType) || curTypeID;
+      const typeDiffers = entryTypeID !== curTypeID;
+      const toTypeID = changeType && typeDiffers ? entryTypeID : curTypeID;
+      const rows = [];
+      if (typeDiffers) {
+        const lost = (item.getFieldsNotInType(entryTypeID, true) || []).map((f) => Zotero.ItemFields.getLocalizedString(Zotero.ItemFields.getName(f)));
+        rows.push({ key: "itemType", kind: "type", label: "Item type", typeID: entryTypeID, lost,
+          from: Zotero.ItemTypes.getLocalizedString(curTypeID), to: Zotero.ItemTypes.getLocalizedString(entryTypeID) });
+      }
+      if (entry.creators && entry.creators.length) {
+        const now = item.getCreatorsJSON();
+        const next = fitCreators(entry.creators, toTypeID);
+        if (next.length && Core.creatorsKey(next) !== Core.creatorsKey(now)) {
+          rows.push({ key: "creators", label: "Authors", from: Core.creatorsText(now), to: Core.creatorsText(next), value: next });
+        }
+      }
+      // the value the item will have in a field once its type is toTypeID (Zotero moves base-mapped fields)
+      const valueAs = (name) => {
+        const id = Zotero.ItemFields.getID(name);
+        if (Zotero.ItemFields.isValidForType(id, curTypeID)) return item.getField(name);
+        const base = Zotero.ItemFields.isBaseField(id) ? id : Zotero.ItemFields.getBaseIDFromTypeAndField(toTypeID, id);
+        const cur = base && Zotero.ItemFields.getFieldIDFromTypeAndBase(curTypeID, base);
+        return cur ? item.getField(Zotero.ItemFields.getName(cur)) : "";
+      };
+      const skipped = [];
+      const seen = new Set();
+      for (const [k, raw] of Object.entries(entry)) {
+        if (CITE_SKIP.has(k) || typeof raw !== "string" || !raw.trim()) continue;
+        const target = fieldFor(k, entryTypeID, toTypeID);
+        if (!target) {
+          skipped.push(Zotero.ItemFields.getID(k) ? Zotero.ItemFields.getLocalizedString(k) : k);
+          continue;
+        }
+        if (seen.has(target)) continue;
+        seen.add(target);
+        const now = valueAs(target);
+        const next = raw.trim();
+        const same = target === "date" ? Core.citeSameDate(now, next, zDateParts) : Core.citeNorm(target, now) === Core.citeNorm(target, next);
+        if (!same) rows.push({ key: `field:${target}`, field: target, label: Zotero.ItemFields.getLocalizedString(target), from: now, to: next, value: next });
+      }
+      const pmid = Core.extractPMID(entry.extra || "");
+      const curPmid = Core.extractPMID(item.getField("extra"));
+      if (pmid && pmid !== curPmid) rows.push({ key: "pmid", label: "PMID", from: curPmid, to: pmid, value: pmid });
+      return {
+        rows, skipped, typeDiffers,
+        typeLabel: Zotero.ItemTypes.getLocalizedString(toTypeID),
+        entryTypeLabel: Zotero.ItemTypes.getLocalizedString(entryTypeID),
+      };
+    }
+
+    /** Every field, the type and the creators, to put back with restoreCitation. */
+    function citationSnapshot(item) {
+      const fields = {};
+      for (const id of Zotero.ItemFields.getItemTypeFields(item.itemTypeID)) {
+        const n = Zotero.ItemFields.getName(id);
+        fields[n] = item.getField(n);
+      }
+      return { itemTypeID: item.itemTypeID, fields, creators: item.getCreatorsJSON() };
+    }
+
+    /** Apply the picked rows of citationDiff (computed with the type they assume). Returns an undo snapshot. */
+    async function applyCitation(itemID, rows) {
+      const item = Zotero.Items.get(itemID);
+      if (!getLibrary(item.libraryID).editable) throw new Error("This library is read-only.");
+      const snap = citationSnapshot(item);
+      const type = rows.find((r) => r.kind === "type");
+      if (type) item.setType(type.typeID);
+      for (const r of rows) {
+        if (r.key === "creators") item.setCreators(r.value);
+        else if (r.key === "pmid") item.setField("extra", Core.setExtraLine(item.getField("extra"), "PMID", r.value));
+        else if (r.field) item.setField(r.field, r.value);
+      }
+      await item.saveTx();
+      return snap;
+    }
+
+    async function restoreCitation(itemID, snap) {
+      const item = Zotero.Items.get(itemID);
+      if (!item) return false;
+      if (item.itemTypeID !== snap.itemTypeID) item.setType(snap.itemTypeID);
+      for (const [n, v] of Object.entries(snap.fields)) item.setField(n, v || "");
+      item.setCreators(snap.creators);
+      await item.saveTx();
+      return true;
+    }
+
+    /** Attach a file (the full text) to an item, copied into Zotero's storage. */
+    async function attachFile(itemID, path) {
+      const item = Zotero.Items.get(itemID);
+      if (!getLibrary(item.libraryID).editable) throw new Error("This library is read-only.");
+      return Zotero.Attachments.importFromFile({ file: path, parentItemID: item.id });
     }
 
     // ------------------------------------------------------------ decisions (tags)
@@ -476,6 +657,7 @@
       getLibrary, getCollection, scopeLabel, collectScope, loadRecords, refreshRecord,
       applyFields, clearAll, findReviews, findReview, saveReview, ancestry, bestAttachment,
       resolveMerged, zoteroDuplicateSets, mergeRecords, openZoteroDuplicates,
+      exportBibTeX, parseBibTeX, citationDiff, applyCitation, restoreCitation, attachFile,
       ensureSubcollection, importFile, moveLooseItems, describeCollection,
     };
   };
