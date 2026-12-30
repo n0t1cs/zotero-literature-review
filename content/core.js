@@ -1362,7 +1362,7 @@
       for (const s of effectiveSources(rec)) {
         if (s === UNASSIGNED) unassigned = true;
         if (!sources[s]) {
-          sources[s] = { type: guessSourceType(s), reported: null, date: "", query: "" };
+          sources[s] = { type: guessSourceType(s), reported: null, date: "", query: "", notes: "" };
           added.push(s);
         }
       }
@@ -1370,7 +1370,7 @@
     let changed = added.length > 0;
     const placeholder = sources[UNASSIGNED];
     if (placeholder && !unassigned) {
-      const hasData = placeholder.reported != null || !!placeholder.date || !!placeholder.query;
+      const hasData = placeholder.reported != null || !!placeholder.date || !!placeholder.query || !!placeholder.notes;
       if (hasData && added.length === 1) sources[added[0]] = Object.assign({}, placeholder);
       if (!hasData || added.length === 1) {
         delete sources[UNASSIGNED];
@@ -1385,10 +1385,28 @@
   const SEARCH_ID = /^S\d+$/;
   const isDate = (v) => /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(v);
 
+  /** Free text as typed: line breaks kept (as \n), outer blank space dropped. */
+  const cleanNotes = (v) => String(v || "").replace(/\r\n?/g, "\n").trim();
+  const cleanName = (v) => String(v || "").replace(/\s+/g, " ").trim().slice(0, 200);
+
+  /** The name a search gets by default: the imported file's name without its extension. */
+  function searchNameFromFile(file) {
+    const base = String(file || "").split(/[\\/]/).pop();
+    return cleanName(base.replace(/\.[A-Za-z0-9]{1,10}$/, "") || base);
+  }
+
+  /** A search's name: as typed, else its first file's name, else "" (callers show the ID). */
+  function searchName(x) {
+    if (!x) return "";
+    return x.name || (x.files && x.files.length ? searchNameFromFile(x.files[0].name) : "");
+  }
+
   /**
    * The search log: one entry per search run in a database, with the files imported from it.
-   * { id: "S1", source, date, query, hits (records the database reported), hitsAuto (hits were taken
-   *   from the imported files, so another file of the same search adds to them), files: [{ name, imported, at }] }
+   * { id: "S1", source, name (the reviewer's name for it; "" shows the first file's name), notes (free
+   *   text: what was done between the database and the file, filters, …), date, query, hits (records
+   *   the database reported), hitsAuto (hits were taken from the imported files, so another file of the
+   *   same search adds to them), files: [{ name, imported, at }] }
    */
   function normalizeSearches(list) {
     const out = [];
@@ -1399,6 +1417,8 @@
       const hits = Number.isInteger(x.hits) && x.hits >= 0 ? x.hits : null;
       out.push({
         id: x.id, source,
+        name: typeof x.name === "string" ? cleanName(x.name) : "",
+        notes: typeof x.notes === "string" ? cleanNotes(x.notes) : "",
         date: typeof x.date === "string" && isDate(x.date.trim()) ? x.date.trim() : "",
         query: typeof x.query === "string" ? x.query.trim() : "",
         hits, hitsAuto: !!x.hitsAuto && hits != null,
@@ -1410,22 +1430,22 @@
   }
 
   /** A new search in the log, with the next unused ID. hits null: taken from the imported files. */
-  function addSearch(config, { source, date, query, hits }) {
+  function addSearch(config, { source, date, query, hits, name, notes }) {
     const list = config.searches || (config.searches = []);
-    const name = cleanValue(source);
+    const src = cleanValue(source);
     // The first logged search of a source whose search was typed in Sources (records already in Zotero):
     // that search becomes an entry of its own first, so the log, which then speaks for the source, keeps it.
-    const typed = (config.sources || {})[name];
-    if (typed && !list.some((x) => x.source === name) && (typed.query || typed.date || typed.reported != null)) {
+    const typed = (config.sources || {})[src];
+    if (typed && !list.some((x) => x.source === src) && (typed.query || typed.date || typed.reported != null || typed.notes)) {
       config.searchSeq = Math.max(config.searchSeq || 0, ...list.map((x) => Number(x.id.slice(1)))) + 1;
       list.push({
-        id: `S${config.searchSeq}`, source: name, date: isDate(String(typed.date || "")) ? typed.date : "", query: String(typed.query || "").trim(),
+        id: `S${config.searchSeq}`, source: src, name: "", notes: cleanNotes(typed.notes), date: isDate(String(typed.date || "")) ? typed.date : "", query: String(typed.query || "").trim(),
         hits: Number.isInteger(typed.reported) && typed.reported >= 0 ? typed.reported : null, hitsAuto: false, files: [],
       });
     }
     config.searchSeq = Math.max(config.searchSeq || 0, ...list.map((x) => Number(x.id.slice(1)))) + 1;
     const auto = !(Number.isInteger(hits) && hits >= 0);
-    const x = { id: `S${config.searchSeq}`, source: cleanValue(source), date: isDate(String(date || "").trim()) ? String(date).trim() : "", query: String(query || "").trim(), hits: auto ? 0 : hits, hitsAuto: auto, files: [] };
+    const x = { id: `S${config.searchSeq}`, source: src, name: cleanName(name), notes: cleanNotes(notes), date: isDate(String(date || "").trim()) ? String(date).trim() : "", query: String(query || "").trim(), hits: auto ? 0 : hits, hitsAuto: auto, files: [] };
     list.push(x);
     return x;
   }
@@ -1466,7 +1486,7 @@
     let changed = false;
     for (const name of new Set((config.searches || []).map((x) => x.source))) {
       const doc = sourceDoc(config, name);
-      const cur = sources[name] || (sources[name] = { type: guessSourceType(name), reported: null, date: "", query: "" });
+      const cur = sources[name] || (sources[name] = { type: guessSourceType(name), reported: null, date: "", query: "", notes: "" });
       for (const k of ["reported", "date", "query"]) {
         if (cur[k] !== doc[k]) {
           cur[k] = doc[k];
@@ -2000,6 +2020,7 @@
         reported: v && Number.isFinite(v.reported) ? v.reported : null,
         date: v && typeof v.date === "string" ? v.date.trim() : "",
         query: v && typeof v.query === "string" ? v.query : "",
+        notes: v && typeof v.notes === "string" ? cleanNotes(v.notes) : "",
       };
     }
     out.protocol = normalizeProtocol(c.protocol);
@@ -2078,10 +2099,17 @@
       list("Inclusion criteria", p.include);
       list("Exclusion criteria", p.exclude);
       if ((config.labels || []).length) parts.push(`<h3>Labels</h3><p>${config.labels.map(escapeHTML).join(" · ")}</p>`);
+      const sourceNotes = Object.entries(config.sources || {}).filter(([n, v]) => v.notes && !sourceSearches(config, n).length);
+      if (sourceNotes.length) {
+        parts.push("<h3>Source notes</h3><ul>");
+        for (const [n, v] of sourceNotes) parts.push(`<li><b>${escapeHTML(n)}</b>: ${escapeHTML(v.notes).replace(/\n/g, "<br>")}</li>`);
+        parts.push("</ul>");
+      }
       if ((config.searches || []).length) {
         parts.push("<h3>Searches</h3><ul>");
         for (const x of config.searches) {
-          parts.push(`<li><b>${escapeHTML(x.id)}</b> ${escapeHTML(x.source)}, ${escapeHTML(x.date || "date not recorded")}: ${x.hits == null ? "hits not recorded" : `${x.hits} records`}${x.query ? ` — <code>${escapeHTML(x.query)}</code>` : ""}</li>`);
+          const nm = searchName(x);
+          parts.push(`<li><b>${escapeHTML(x.id)}</b> ${nm ? `${escapeHTML(nm)} · ` : ""}${escapeHTML(x.source)}, ${escapeHTML(x.date || "date not recorded")}: ${x.hits == null ? "hits not recorded" : `${x.hits} records`}${x.query ? ` — <code>${escapeHTML(x.query)}</code>` : ""}${x.notes ? `<br><i>Notes:</i> ${escapeHTML(x.notes).replace(/\n/g, "<br>")}` : ""}</li>`);
         }
         parts.push("</ul>");
       }
@@ -2119,6 +2147,20 @@
     if (config.protocol && config.protocol.elements) config.protocol.pico = picoMirror(config.protocol);
     parts.push(`<pre>${escapeHTML(NOTE_MARKER + " " + JSON.stringify(config))}</pre>`);
     return `<div data-schema-version="9">${parts.join("")}</div>`;
+  }
+
+  /** A review config as one string, keys sorted: two configs are the same review settings when these match. */
+  function configKey(config) {
+    const canon = (v) => (Array.isArray(v) ? v.map(canon)
+      : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+    return JSON.stringify(canon(config));
+  }
+
+  /** Whether two review notes' HTML hold the same review settings (their readable part may differ). */
+  function sameReviewNote(a, b) {
+    const x = parseReviewNote(a);
+    const y = parseReviewNote(b);
+    return !!x && !!y && configKey(x) === configKey(y);
   }
 
   /** Extract the config JSON from a review note's HTML; null if absent or unreadable. */
@@ -2159,13 +2201,17 @@
         `- **${f.id}** ${f.name || "(unnamed)"}: ${EXTRACTION_TYPES[f.type].label.toLowerCase()}${f.options.length ? ` (${f.options.join(" / ")})` : ""}${f.help ? `. ${f.help}` : ""}`), "");
     }
     const searches = config.searches || [];
+    const sourceNotes = Object.entries(config.sources || {}).filter(([n, v]) => v.notes && !sourceSearches(config, n).length);
+    if (sourceNotes.length) L.push("## Source notes", "", ...sourceNotes.map(([n, v]) => `- **${n}**: ${v.notes.replace(/\n/g, "\n  ")}`), "");
     if (searches.length) {
       L.push("## Searches (as run)", "");
       for (const x of searches) {
         const files = x.files.map((f) => `${f.name} (${f.imported})`).join(", ");
-        L.push(`### ${x.id} · ${x.source}`, "", `- Searched on: ${x.date || "not recorded"}`,
+        const nm = searchName(x);
+        L.push(`### ${x.id} · ${nm ? `${nm} · ` : ""}${x.source}`, "", `- Searched on: ${x.date || "not recorded"}`,
           `- Records reported by the database: ${x.hits == null ? "not recorded" : x.hits}`,
           `- Files imported: ${files || "none"}`, "", "```", x.query || "(no search string recorded)", "```", "");
+        if (x.notes) L.push("Notes:", "", x.notes, "");
       }
     }
     if (p.amendments.length) {
@@ -2182,7 +2228,8 @@
     reasonList, reasonValue, criterion, reasonLabel, reasonKind, reasonProblem,
     emptyProtocol, defaultProtocol, addDefaultCriteria, unchangedDefaults, normalizeProtocol, nextProtocolId, renumberDraft, isRegistered, protocolProblems, protocolDiff, protocolMarkdown,
     tagPrefix, isValidCode, slugCode, parseDecision, emptyDecision, tagEdits, reviewCodes, columnCell,
-    normalizeSearches, addSearch, addSearchFile, sourceSearches, sourceDoc, syncSearchDocs,
+    configKey, sameReviewNote,
+    normalizeSearches, addSearch, addSearchFile, sourceSearches, sourceDoc, syncSearchDocs, searchName, searchNameFromFile, cleanNotes,
     normDOI, extractPMID, extractDOIFromExtra, setExtraLine, normTitle, parseYear,
     bibFields, dropBibFields, withEmptyBibField, citeNorm, isoDateParts, citeSameDate, creatorsKey, creatorsText,
     findDuplicateGroups,

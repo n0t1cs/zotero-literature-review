@@ -506,19 +506,67 @@
       return { review: hits[0] || null, duplicates: hits.length - 1, all };
     }
 
+    /**
+     * Save the review settings in the review note. With the plugin running, the write goes through its
+     * queue (Zotero.PrismaPipeline.writeReviewNote): one write at a time, checked, guarded against
+     * Zotero's note editor, and finished even if the review window closes meanwhile.
+     */
     async function saveReview(libraryID, config, flow, note) {
       if (!getLibrary(libraryID).editable) throw new Error("This library is read-only.");
       config.modified = new Date().toISOString();
       const html = Core.renderReviewNote(config, flow);
+      const P = Zotero.PrismaPipeline;
+      if (P && P.writeReviewNote) return P.writeReviewNote(libraryID, note ? note.id : null, html, config.collectionKey || null);
+      return writeNote(libraryID, note, html, config.collectionKey || null);
+    }
+
+    /** A note's text as stored in the database, without Zotero's wrapper; Zotero's cached copy can differ. */
+    async function storedNote(id) {
+      const text = String((await Zotero.DB.valueQueryAsync("SELECT note FROM itemNotes WHERE itemID=?", [id])) || "");
+      const m = /^<div class="zotero-note znv\d+">([\s\S]*)<\/div>$/.exec(text);
+      return m ? m[1] : text;
+    }
+
+    /** The review settings stored in a note, as Core.configKey; null if it holds none. */
+    async function storedReviewKey(id) {
+      const config = Core.parseReviewNote(await storedNote(id));
+      return config ? Core.configKey(config) : null;
+    }
+
+    /** Whether the stored note holds the review settings of html. */
+    async function reviewNoteHolds(id, html) {
+      return Core.sameReviewNote(await storedNote(id), html);
+    }
+
+    /**
+     * Write a review note and check that the database took it. Zotero's note editor, when it shows the
+     * note, saves its own copy in a transaction; a write made meanwhile can be cleared by that save and
+     * never reach the database, while Zotero's cached copy already holds it (so a plain retry would see
+     * "no change"). After each write the stored note is read back; if the review settings are not
+     * there, the cached copy is reloaded and the write repeated.
+     */
+    async function writeNote(libraryID, noteOrID, html, collectionKey) {
+      let note = typeof noteOrID === "number" ? await Zotero.Items.getAsync(noteOrID) : noteOrID;
       if (!note) {
         note = new Zotero.Item("note");
         note.libraryID = libraryID;
-        if (config.collectionKey) note.setCollections([getCollection(libraryID, config.collectionKey).id]);
+        if (collectionKey) note.setCollections([getCollection(libraryID, collectionKey).id]);
+        note.setNote(html);
+        await note.saveTx();
+        return note;
       }
-      if (note.getNote() === html) return note;
-      note.setNote(html);
-      await note.saveTx();
-      return note;
+      if (await storedNote(note.id) === html) return note;
+      const tries = 4;
+      for (let attempt = 1; attempt <= tries; attempt++) {
+        if (attempt > 1) await Zotero.Promise.delay(100 * attempt);
+        // the cached copy may already hold html although the database does not
+        if (attempt > 1 || note.getNote() === html) await note.reload(["note"], true);
+        note.setNote(html);
+        await note.saveTx();
+        if (await reviewNoteHolds(note.id, html)) return note;
+        Zotero.debug(`Literature Review: the review note ${note.id} did not take the write (attempt ${attempt} of ${tries})`, 2);
+      }
+      throw new Error("The review could not be saved: Zotero kept another version of its review note. If the note is open in Zotero, select another item, then make the change again.");
     }
 
     /** Collection keys from the given collection up to the root, then null (library). */
@@ -655,7 +703,7 @@
 
     return {
       getLibrary, getCollection, scopeLabel, collectScope, loadRecords, refreshRecord,
-      applyFields, clearAll, findReviews, findReview, saveReview, ancestry, bestAttachment,
+      applyFields, clearAll, findReviews, findReview, saveReview, writeNote, reviewNoteHolds, storedReviewKey, ancestry, bestAttachment,
       resolveMerged, zoteroDuplicateSets, mergeRecords, openZoteroDuplicates,
       exportBibTeX, parseBibTeX, citationDiff, applyCitation, restoreCitation, attachFile,
       ensureSubcollection, importFile, moveLooseItems, describeCollection,

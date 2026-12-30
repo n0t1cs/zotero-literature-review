@@ -222,7 +222,7 @@ test("review note round-trip", () => {
   cfg.protocol.seq.RQ = 1;
   cfg.protocol.registeredAt = "2026-12-17T10:00:00.000Z";
   cfg.protocol.amendments.push({ at: "2026-12-18T10:00:00.000Z", note: "Clarified EC1", changes: ["EC1 reworded"] });
-  cfg.sources["Web of Science"] = { type: "database", reported: 120, date: "2026-12-01", query: "TS=(\"a\" AND b)" };
+  cfg.sources["Web of Science"] = { type: "database", reported: 120, date: "2026-12-01", query: "TS=(\"a\" AND b)", notes: "Limited to articles.\nExported all." };
   const html = C.renderReviewNote(cfg, null);
   const back = C.parseReviewNote(html);
   assert.deepEqual(back, cfg);
@@ -857,8 +857,8 @@ test("search log: imports per database, hit counts, per-source documentation", (
   C.addSearchFile(C.addSearch(empty, { source: "ACM Digital Library", query: "q" }), "acm.bib", 0);
   C.syncSources(empty, []);
   assert.equal(empty.sources["ACM Digital Library"].reported, 0);
-  assert.match(C.protocolMarkdown(config), /### S1 · Scopus\n\n- Searched on: 2026-12-01\n- Records reported by the database: 2312\n- Files imported: scopus-1.bib \(2000\), scopus-2.bib \(312\)/);
-  assert.match(C.renderReviewNote(config, null), /<h3>Searches<\/h3><ul><li><b>S1<\/b> Scopus, 2026-12-01: 2312 records — <code>TITLE-ABS-KEY\(spad\)<\/code>/);
+  assert.match(C.protocolMarkdown(config), /### S1 · scopus-1 · Scopus\n\n- Searched on: 2026-12-01\n- Records reported by the database: 2312\n- Files imported: scopus-1.bib \(2000\), scopus-2.bib \(312\)/);
+  assert.match(C.renderReviewNote(config, null), /<h3>Searches<\/h3><ul><li><b>S1<\/b> scopus-1 · Scopus, 2026-12-01: 2312 records — <code>TITLE-ABS-KEY\(spad\)<\/code>/);
 });
 
 test("search log: a search typed in Sources is kept when the first file of that database is imported", () => {
@@ -876,6 +876,68 @@ test("search log: a search typed in Sources is kept when the first file of that 
   const bare = C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "K" }));
   bare.sources.PubMed = { type: "database", reported: null, date: "", query: "" };
   assert.equal(C.addSearch(bare, { source: "PubMed", query: "x" }).id, "S1", "nothing typed: no extra entry");
+});
+
+test("search log: each search has a name (the file's by default) and free-text notes", () => {
+  assert.equal(C.searchNameFromFile("scopus_spad_2026-12.bib"), "scopus_spad_2026-12", "the extension goes");
+  assert.equal(C.searchNameFromFile("/home/x/WoS export.txt"), "WoS export", "and the folder");
+  assert.equal(C.searchNameFromFile("savedrecs"), "savedrecs", "no extension: kept as is");
+  assert.equal(C.searchNameFromFile("archive.tar.gz"), "archive.tar");
+
+  const config = C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "K" }));
+  const notes = "The website reported 940 results.\r\nWe removed 100 conference abstracts, then exported 840.\n\n  ";
+  const s1 = C.addSearch(config, { source: "Scopus", query: "TITLE-ABS-KEY(spad)", date: "2026-12-01", hits: 940, name: "  Scopus   main search ", notes });
+  C.addSearchFile(s1, "scopus.bib", 840);
+  assert.equal(s1.name, "Scopus main search", "a typed name is kept, spaces tidied");
+  assert.equal(s1.notes, "The website reported 940 results.\nWe removed 100 conference abstracts, then exported 840.", "line breaks kept, ends trimmed");
+  assert.equal(C.searchName(s1), "Scopus main search");
+  const s2 = C.addSearch(config, { source: "Web of Science", query: "TS=(spad)" });
+  C.addSearchFile(s2, "savedrecs.txt", 3);
+  assert.equal(s2.name, "", "no name given");
+  assert.equal(C.searchName(s2), "savedrecs", "shown as the first file's name");
+  assert.equal(C.searchName(C.addSearch(config, { source: "PubMed", query: "q" })), "", "no name and no file: the caller shows the ID");
+  config.searches.pop();
+
+  // saved and read back; entries written before names existed
+  const back = C.normalizeConfig(JSON.parse(JSON.stringify(config)));
+  assert.deepEqual(back.searches.map((x) => [x.name, x.notes]), config.searches.map((x) => [x.name, x.notes]));
+  const old = C.normalizeSearches([{ id: "S1", source: "Scopus", query: "q", files: [{ name: "export.ris", imported: 2 }] }]);
+  assert.equal(old[0].name, "");
+  assert.equal(old[0].notes, "");
+  assert.equal(C.searchName(old[0]), "export");
+  const bad = C.normalizeSearches([{ id: "S1", source: "A", name: 7, notes: { x: 1 } }]);
+  assert.deepEqual([bad[0].name, bad[0].notes], ["", ""], "non-text name and notes are dropped");
+
+  // where the notes go: review note, protocol export
+  const html = C.renderReviewNote(config, null);
+  assert.match(html, /<li><b>S1<\/b> Scopus main search · Scopus, 2026-12-01: 940 records — <code>TITLE-ABS-KEY\(spad\)<\/code><br><i>Notes:<\/i> The website reported 940 results\.<br>We removed 100/);
+  assert.match(html, /<li><b>S2<\/b> savedrecs · Web of Science/);
+  const md = C.protocolMarkdown(config);
+  assert.match(md, /### S1 · Scopus main search · Scopus\n/);
+  assert.match(md, /```\nTITLE-ABS-KEY\(spad\)\n```\n\nNotes:\n\nThe website reported 940 results\.\nWe removed 100 conference abstracts, then exported 840\.\n/);
+  assert.doesNotMatch(md.split("### S2")[1], /Notes:/, "no notes: no Notes line");
+
+  // a source typed in Sources (no file imported) has notes of its own
+  const typed = C.normalizeConfig(Object.assign(C.defaultConfig({ name: "R", code: "r", collectionKey: "K" }), {
+    sources: { IEEE: { type: "database", reported: 53, date: "2026-11-01", query: "spad", notes: "Filters: 2015-2026, journals only.\r\n" } },
+  }));
+  assert.equal(typed.sources.IEEE.notes, "Filters: 2015-2026, journals only.");
+  assert.match(C.renderReviewNote(typed, null), /<h3>Source notes<\/h3><ul><li><b>IEEE<\/b>: Filters: 2015-2026, journals only\.<\/li>/);
+  assert.match(C.protocolMarkdown(typed), /## Source notes\n\n- \*\*IEEE\*\*: Filters: 2015-2026, journals only\.\n/);
+  const s = C.addSearch(typed, { source: "IEEE", query: "spad AND robot", name: "Second run" });
+  assert.equal(typed.searches[0].notes, "Filters: 2015-2026, journals only.", "the typed search, notes included, becomes S1 when IEEE's first file is imported");
+  assert.equal(s.id, "S2");
+  assert.doesNotMatch(C.renderReviewNote(typed, null), /Source notes/, "then the log speaks for IEEE");
+  // notes alone are enough to keep the typed search
+  const onlyNotes = C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "K" }));
+  onlyNotes.sources.arXiv = { type: "database", reported: null, date: "", query: "", notes: "Searched by hand." };
+  assert.equal(C.addSearch(onlyNotes, { source: "arXiv", query: "x" }).id, "S2");
+  // the "(unassigned)" placeholder keeps notes like other typed values
+  const ph = C.normalizeConfig(C.defaultConfig({ name: "R", code: "r", collectionKey: "K" }));
+  ph.sources[C.UNASSIGNED] = { type: "database", reported: null, date: "", query: "", notes: "From the old export." };
+  C.syncSources(ph, [{ id: 1, sources: ["Scopus"], decision: C.parseDecision([], "r") }]);
+  assert.equal(ph.sources.Scopus.notes, "From the old export.", "moved to the one new source");
+  assert.equal(ph.sources[C.UNASSIGNED], undefined);
 });
 
 test("import progress: records are counted from each format's record marker", () => {

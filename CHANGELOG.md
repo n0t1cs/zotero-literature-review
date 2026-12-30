@@ -2,6 +2,17 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-30
+
+### Added
+- **Search names.** Every search in the search log has a name, shown beside its ID (S1, S2…). On import it starts as the chosen file's name without its extension (`scopus_offshore_2026-12-28.bib` → `scopus_offshore_2026-12-28`) and follows the file until you type your own. Rename it in the import form or, later, with the pencil on its log entry. Searches imported before 1.4.0 show their first file's name.
+- **Notes on each search**: free text, line breaks kept, for what a reader needs to repeat the search, e.g. "The website reported 940 results; we kept journal articles in English from 2015 on and exported 840". Written in the import form or on the log entry; shown under the search string.
+- **Notes on sources typed by hand** (sources with no imported file, e.g. a collection treated as one search): *Search and notes* in the Sources table, and a Notes box when the sources found in a collection are checked at creation. They move to the search log with the source's first imported file.
+- Names and notes appear in the review note, the search-log export and the protocol export.
+
+### Fixed
+- **Review settings could be lost when the review note was open in Zotero.** Zotero selects a new review note in its main window and shows it in its note editor, which saves its own copy of the note after every change. A change saved by the review window at the same moment (typically the last one, saved as the window closes) could be cleared by that copy and never reach the database, or be replaced by an older copy. Protocol, search log, notes, extraction values and other settings in the review note were at risk; screening decisions (tags) were not. Review-note saves now go one at a time through the plugin itself, so a save started as the window closes finishes; each is read back from the database and written again if it did not land; and for 30 seconds after a save, an older copy put back by the note editor is replaced by the current settings. Edits to the note's readable text, and changes from a sync, are left alone.
+
 ## [1.3.0] - 2026-12-29
 
 ### Added
@@ -130,6 +141,7 @@ First stable release: the full PRISMA 2020 pipeline from protocol to data extrac
 ### Added
 - First version: sources from subcollections or the Library Catalog field, deduplication (DOI, PMID, title + year), title/abstract and full-text screening, PRISMA 2020 flow diagram (SVG), decision log CSV, counts JSON, review note.
 
+[1.4.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.4.0
 [1.3.0]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.3.0
 [1.2.3]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.3
 [1.2.2]: https://github.com/n0t1cs/zotero-literature-review/releases/tag/v1.2.2

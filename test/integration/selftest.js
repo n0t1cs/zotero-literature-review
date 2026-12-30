@@ -704,6 +704,24 @@ async function run() {
   await IOUtils.writeUTF8(bf3, bib(["b1"]));
   await IOUtils.writeUTF8(bf4, "not a reference file at all");
   const q1 = 'TITLE-ABS-KEY ( spad AND ( lidar OR "depth sensing" ) )';
+  // the search name starts as the chosen file's name, until the reviewer types one
+  const impIn = (k) => ew.document.querySelector(`[data-imp="${k}"]`);
+  const chooseFile = async (p) => {
+    ew.pickImportFile = async () => p;
+    [...ew.document.querySelectorAll(".imp-pick button")].find((b) => /Choose file/.test(b.textContent)).click();
+    await waitFor(() => ew.document.querySelector(".imp-file").textContent === PathUtils.filename(p), 5000, `file ${p} chosen`);
+  };
+  ok("the import form has a search name and a notes box", !!impIn("name") && !!impIn("notes") && impIn("name").value === "");
+  await chooseFile(bf1);
+  ok("choosing a file names the search after it", impIn("name").value === "scopus-part1", impIn("name").value);
+  impIn("name").value = "Scopus, main search";
+  impIn("name").dispatchEvent(new ew.Event("input"));
+  await chooseFile(bf3);
+  ok("a name the reviewer typed is kept when another file is chosen", impIn("name").value === "Scopus, main search", impIn("name").value);
+  impIn("name").value = "";
+  impIn("name").dispatchEvent(new ew.Event("input"));
+  await chooseFile(bf2);
+  ok("emptied, the name follows the file again", impIn("name").value === "wos", impIn("name").value);
   const impLog = spyProgress(ew);
   const r1 = await ew.importSearch({ path: bf1, source: "Scopus", query: q1, date: "2026-12-01", hits: null });
   ok("importing shows a progress bar that counts the file's records and ends at 100%", progressDone(impLog[0]) && impLog[0].title === "Importing scopus-part1.bib"
@@ -713,7 +731,9 @@ async function run() {
     && ec.getChildCollections(false, false).some((c) => c.name === "Scopus" && c.getChildItems(false, false).length === 3), r1 && r1.items.length);
   await waitFor(() => /Identified 3/.test(ew.document.getElementById("pipeline").textContent), 8000, "identified 3").catch(() => {});
   ok("the imported records are identified", /Identified 3/.test(ew.document.getElementById("pipeline").textContent), ew.document.getElementById("pipeline").textContent);
-  const r2 = await ew.importSearch({ path: bf2, source: "Web of Science", query: "TS=(spad AND lidar)", date: "2026-12-02", hits: 5 });
+  ok("a search imported without a name is named after its file", r1.search.name === "scopus-part1", r1.search);
+  const wosNotes = "The website reported 5 results.\nWe dropped 3 conference abstracts before exporting.";
+  const r2 = await ew.importSearch({ path: bf2, source: "Web of Science", query: "TS=(spad AND lidar)", date: "2026-12-02", hits: 5, name: "WoS topic search", notes: wosNotes });
   ok("a RIS file goes to its own database", r2 && r2.items.length === 2 && ec.getChildCollections(false, false).some((c) => c.name === "Web of Science"));
   const r3 = await ew.importSearch({ path: bf3, source: "Scopus", searchId: "S1" });
   ok("a second file of the same search joins its log entry", r3 && r3.search.id === "S1" && r3.search.files.length === 2 && r3.search.hits === 4, r3 && r3.search);
@@ -726,6 +746,27 @@ async function run() {
   const logItems = [...ew.document.querySelectorAll(".slog-item")];
   ok("the search log shows each search with its string and files", logItems.length === 2
     && logItems[0].querySelector(".slog-query").textContent === q1 && logItems[0].querySelectorAll(".file-chip").length === 2, logItems.map((x) => x.textContent));
+  ok("the search log shows each search's name, and its notes with their line breaks", logItems[0].querySelector(".slog-name").textContent === "scopus-part1"
+    && !logItems[0].querySelector(".slog-notes") && logItems[1].querySelector(".slog-name").textContent === "WoS topic search"
+    && logItems[1].querySelector(".slog-notes p").textContent === wosNotes, logItems.map((x) => x.textContent));
+  // rename a search and add notes to it from the log
+  logItems[0].querySelector('button[title="Edit name, notes and search details"]').click();
+  await waitFor(() => ew.document.querySelector(".slog-edit"), 5000, "search entry opened");
+  const slogEdit = ew.document.querySelector(".slog-edit");
+  const nmIn = slogEdit.querySelector('input[type="text"]');
+  ok("editing a search shows its name", nmIn.value === "scopus-part1", nmIn.value);
+  nmIn.value = "Scopus main search";
+  nmIn.dispatchEvent(new ew.Event("change"));
+  await waitFor(() => ew.document.querySelector(".slog-edit textarea.slog-notes-in"), 5000, "notes box after rename");
+  const ntIn = ew.document.querySelector(".slog-edit textarea.slog-notes-in");
+  ntIn.value = "  Exported in two files of up to 2,000 records.\r\n";
+  ntIn.dispatchEvent(new ew.Event("change"));
+  await waitFor(() => ew.document.querySelector(".slog-edit"), 5000, "still editing");
+  ew.document.querySelector('.slog-item button[title="Done"]').click();
+  await waitFor(() => !ew.document.querySelector(".slog-edit"), 5000, "editing done");
+  const slog0 = ew.document.querySelector(".slog-item");
+  ok("a renamed search with notes shows both in the log", slog0.querySelector(".slog-name").textContent === "Scopus main search"
+    && slog0.querySelector(".slog-notes p").textContent === "Exported in two files of up to 2,000 records.", slog0.textContent);
   const rowOf = (name) => [...ew.document.querySelectorAll("table.data tbody tr")].find((tr) => tr.querySelector(".source-name") && tr.querySelector(".source-name").textContent === name);
   const wosRow = rowOf("Web of Science");
   ok("the sources table takes hits and date from the log (read-only there)", wosRow && wosRow.querySelector("input.input-num").value === "5" && wosRow.querySelector("input.input-num").disabled
@@ -738,6 +779,10 @@ async function run() {
     && ecSaved.config.searches.length === 2 && ecSaved.config.sources.Scopus.query === q1 && ecSaved.config.sources.Scopus.reported === 4
     && /<h3>Searches<\/h3>/.test(ecSaved.note.getNote()), ecSaved && { searches: ecSaved.config.searches, sources: ecSaved.config.sources });
   ok("the review note keeps the imported files and the file names", ecSaved && ecSaved.config.searches[0].files.map((f) => f.name).join() === "scopus-part1.bib,scopus-part2.bib");
+  ok("search names and notes are saved in the review note, notes readable there too", ecSaved
+    && ecSaved.config.searches.map((x) => [x.name, x.notes]).join("|") === `Scopus main search,Exported in two files of up to 2,000 records.|WoS topic search,${wosNotes}`
+    && /<(b|strong)>S2<\/\1> WoS topic search · Web of Science, 2026-12-02: 5 records — <code>TS=\(spad AND lidar\)<\/code><br\/?><(i|em)>Notes:<\/\2> The website reported 5 results\.<br\/?>We dropped 3/.test(ecSaved.note.getNote()),
+    ecSaved && (ecSaved.note.getNote().match(/<h3>Searches<\/h3>[^]*?<\/ul>/) || [""])[0]);
 
   // a collection that already has one subcollection per database: its sources are proposed for checking
   const ex = await mkColl("Existing searches");
@@ -767,6 +812,7 @@ async function run() {
   const xsetIn = (el, v) => { el.value = v; el.dispatchEvent(new xw.Event("input")); };
   xsetIn(xcardOf("Scopus export").querySelector("textarea"), "TITLE-ABS-KEY(spad)");
   xsetIn(xcardOf("Scopus export").querySelector("input.input-num"), "2");
+  xsetIn(xcardOf("Scopus export").querySelector("textarea.slog-notes-in"), "Exported by a colleague in 2025.");
   [...xcardOf("Scopus export").querySelectorAll("button.linkish")][0].click();
   xsetIn(xw.document.querySelector('.create textarea[data-rq="0"]'), "Does it find existing searches?");
   [...xw.document.querySelectorAll(".create button")].find((b) => b.textContent === "Confirm and create review").click();
@@ -778,6 +824,8 @@ async function run() {
   ok("the checked sources are saved with the review", exsSaved.sources["Scopus export"] && exsSaved.sources["Scopus export"].query === "TITLE-ABS-KEY(spad)"
     && exsSaved.sources["Scopus export"].reported === 2 && exsSaved.sources["Scopus export"].date === xtoday && exsSaved.sources["Citation searching"].type === "citation"
     && exsSaved.protocol.rqs.length === 1 && exsSaved.sourceMode === "subcollection", { sources: exsSaved.sources, rqs: exsSaved.protocol.rqs });
+  ok("notes written while checking a source are saved with it", exsSaved.sources["Scopus export"].notes === "Exported by a colleague in 2025." && exsSaved.sources["Citation searching"].notes === "",
+    exsSaved.sources);
 
   // a review that treated the whole collection as one search switches to subcollections on import
   const sc = await mkColl("One search start");
@@ -807,10 +855,23 @@ async function run() {
   const subs = Object.fromEntries(sc.getChildCollections(false, false).map((c) => [c.name, c.getChildItems(false, false).length]));
   ok("the loose record moves to a subcollection named after the one search", subs["IEEE Xplore"] === 1 && subs["Web of Science"] === 2 && !sc.getChildItems(false, false).some((it) => it.isRegularItem()), subs);
   ok("both sources are counted after the switch", /Identified 3/.test(sw.document.getElementById("pipeline").textContent), sw.document.getElementById("pipeline").textContent);
+  // a source typed by hand (no file imported) takes notes in the Sources table
+  const ieeeRow = () => [...sw.document.querySelectorAll("table.data tbody tr")].find((tr) => tr.querySelector(".source-name") && tr.querySelector(".source-name").textContent === "IEEE Xplore");
+  const ieeeBtn = ieeeRow() && [...ieeeRow().querySelectorAll("button")].find((b) => /Search and notes/.test(b.textContent));
+  ok("a typed source offers its search string and notes", !!ieeeBtn, ieeeRow() && ieeeRow().textContent);
+  ieeeBtn.click();
+  await waitFor(() => sw.document.querySelector("tr.query-row textarea.slog-notes-in"), 5000, "source notes box");
+  const srcNotes = sw.document.querySelector("tr.query-row textarea.slog-notes-in");
+  ok("the typed source's search string is shown beside the notes box", sw.document.querySelector("tr.query-row textarea.mono").value === "spad");
+  srcNotes.value = "The website reported 61 results; 8 were patents, removed before exporting.";
+  srcNotes.dispatchEvent(new sw.Event("change"));
+  const swState = [srcNotes.isConnected, sw.document.getElementById("save-state").textContent];
   sw.close();
   await Zotero.Promise.delay(300);
   const scSaved = (await A.findReview(libraryID, sc.key)).review.config;
   ok("the typed search details of the one search are kept", scSaved.sourceMode === "subcollection" && scSaved.sources["IEEE Xplore"].query === "spad", scSaved.sources);
+  ok("notes on a typed source are saved", scSaved.sources["IEEE Xplore"].notes === "The website reported 61 results; 8 were patents, removed before exporting.", [scSaved.sources["IEEE Xplore"], swState]);
+  ok("an imported search with no name typed is named after its file", scSaved.searches.length === 1 && scSaved.searches[0].name === "wos", scSaved.searches);
 
   // ---- review types: a scoping review with PCC chosen on creation, then changed to a narrative review
   const tc = await mkColl("Scoping start");
@@ -1210,6 +1271,68 @@ async function run() {
     ok("Attach file… adds the PDF to the record and the card says so", Zotero.Items.get(ci.id).getAttachments().length === 1
       && /PDF attached/.test(cw.document.querySelector("#detail-ft .filecard").textContent), cw.document.querySelector("#detail-ft .filecard")?.textContent);
     cw.close();
+  }
+
+  // ---- the review note survives Zotero's note editor, which saves its own copy of a note it shows
+  {
+    const gc = await mkColl("Note editor race");
+    const objective = async (id) => {
+      const cfg = Core.parseReviewNote(await Zotero.DB.valueQueryAsync("SELECT note FROM itemNotes WHERE itemID=?", [id]));
+      return cfg ? cfg.protocol.objective : null;
+    };
+    const settle = async (id, want, ms = 4000) => {
+      const t = Date.now();
+      let v;
+      while (Date.now() - t < ms) {
+        v = await objective(id);
+        if (v === want) return v;
+        await Zotero.Promise.delay(100);
+      }
+      return v;
+    };
+    const editorSave = (note, html) => Zotero.DB.executeTransaction(async () => {
+      note.setNote(html);
+      await note.save({ notifierData: { noteEditorID: "selftest-editor" } });
+    });
+    const gCfg = Core.normalizeConfig(Core.defaultConfig({ name: "Race", code: "race", collectionKey: gc.key }));
+    gCfg.protocol.objective = "v1";
+    const gNote = await A.saveReview(libraryID, gCfg, null, null);
+    const html1 = gNote.getNote();
+    ok("a review note is written and read back", await objective(gNote.id) === "v1");
+
+    // 1. a write Zotero's cache took but the database did not: a note-editor save running at the
+    //    same time clears the pending change (seen in a real run), so this save writes nothing
+    gNote.saveTx = async function () {
+      delete this.saveTx;
+      this._clearChanged("note");
+      return false;
+    };
+    gCfg.protocol.objective = "v2";
+    let err = null;
+    await A.saveReview(libraryID, gCfg, null, gNote).catch((e) => { err = e; });
+    ok("a write cleared by a concurrent note-editor save is detected and written again", !err && await objective(gNote.id) === "v2", [err && String(err), await objective(gNote.id)]);
+    delete gNote.saveTx;
+
+    // 2. the note editor, still holding an older copy, writes it back after the review's save
+    gCfg.protocol.objective = "v3";
+    await A.saveReview(libraryID, gCfg, null, gNote);
+    await editorSave(gNote, html1.replace(/<(\/?)b>/g, "<$1strong>"));
+    ok("an older copy written back by the note editor is replaced by the review's", await settle(gNote.id, "v3") === "v3", await objective(gNote.id));
+
+    // 3. the note editor rewriting the note's readable part keeps it: the review settings are the same
+    await Zotero.Promise.delay(300);
+    await editorSave(gNote, gNote.getNote().replace("<h1>", "<p>My comment</p><h1>"));
+    await Zotero.Promise.delay(1000);
+    const withComment = await Zotero.DB.valueQueryAsync("SELECT note FROM itemNotes WHERE itemID=?", [gNote.id]);
+    ok("an edit of the note's readable text in the note editor is kept", /My comment/.test(withComment) && await objective(gNote.id) === "v3");
+
+    // 4. a change from elsewhere (a sync, another plugin), not the note editor, is not undone
+    const other = Core.normalizeConfig(JSON.parse(JSON.stringify(gCfg)));
+    other.protocol.objective = "from another computer";
+    gNote.setNote(Core.renderReviewNote(other, null));
+    await gNote.saveTx();
+    await Zotero.Promise.delay(1000);
+    ok("a change that is not the note editor's is left alone", await objective(gNote.id) === "from another computer", await objective(gNote.id));
   }
   await IOUtils.remove(tmp, { recursive: true }).catch(() => {});
 

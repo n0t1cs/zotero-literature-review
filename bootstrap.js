@@ -9,6 +9,7 @@ var columnKey = null;
 var menuIDs = [];
 var Adapter = null;
 var reviewCache = new Map(); // libraryID -> { at, reviews: [{ config, note }] }
+var noteWriter = null;
 
 const FTL = "zotero-prisma.ftl";
 const WINDOW_TYPE = "zotero:prisma-review";
@@ -20,6 +21,95 @@ function log(msg) {
 
 function install() {}
 function uninstall() {}
+
+/**
+ * The plugin's review-note writer. It lives here, not in a review window, so a save started as the
+ * window closes still finishes.
+ * - One write at a time, in order: a later save never lands before an earlier one.
+ * - Each write is read back from the database and repeated if it did not land (adapter.writeNote).
+ * - Zotero's note editor, when it shows the review note, saves its own copy of the note after each
+ *   change. A copy it took before the plugin's last write can land after it and put back older
+ *   settings. For a short while after each write, a note-editor save that brings back settings the
+ *   plugin wrote or replaced earlier is undone (at most three times, then it is logged). A note-editor
+ *   save that keeps the settings (an edit of the readable text) is left alone, and so are settings the
+ *   plugin has not seen (a sync, another plugin): the guard then stops.
+ */
+function createNoteWriter(adapter) {
+  const GUARD_MS = 30000;
+  const guards = new Map(); // noteID -> { html, key, older: Set of keys, until, restores }
+  let queue = Promise.resolve();
+  const run = (job) => {
+    const p = queue.then(job);
+    queue = p.catch(() => {});
+    return p;
+  };
+  const keyOf = (html) => {
+    const config = PrismaCore.parseReviewNote(html);
+    return config ? PrismaCore.configKey(config) : null;
+  };
+  const arm = (id, html, before) => {
+    const old = guards.get(id);
+    const live = old && Date.now() <= old.until ? old : null;
+    const key = keyOf(html);
+    const older = live ? live.older : new Set();
+    if (live) older.add(live.key);
+    if (before) older.add(before);
+    older.delete(key);
+    while (older.size > 20) older.delete(older.values().next().value);
+    guards.set(id, { html, key, older, until: Date.now() + GUARD_MS, restores: live && live.key === key ? live.restores : 0 });
+  };
+  const write = (libraryID, noteID, html, collectionKey) => run(async () => {
+    const before = noteID ? await adapter.storedReviewKey(noteID) : null;
+    const note = await adapter.writeNote(libraryID, noteID, html, collectionKey);
+    arm(note.id, html, before);
+    return note;
+  });
+  const restore = (id) => run(async () => {
+    const g = guards.get(id);
+    if (!g || Date.now() > g.until) return;
+    const stored = await adapter.storedReviewKey(id);
+    if (!stored || stored === g.key) return;
+    if (!g.older.has(stored)) {
+      log(`review note ${id} now holds settings from elsewhere; leaving them`);
+      guards.delete(id);
+      return;
+    }
+    if (g.restores >= 3) {
+      Zotero.logError(new Error(`Literature Review: Zotero's note editor keeps putting older settings back into review note ${id}; leaving it.`));
+      guards.delete(id);
+      return;
+    }
+    g.restores++;
+    log(`the note editor put older settings back into review note ${id}; writing the current ones again`);
+    const item = await Zotero.Items.getAsync(id);
+    if (!item || item.deleted) return;
+    await adapter.writeNote(item.libraryID, id, g.html, null);
+    g.until = Date.now() + GUARD_MS;
+  });
+  const observerID = Zotero.Notifier.registerObserver({
+    notify(event, type, ids, extraData) {
+      if (event !== "modify" || type !== "item") return;
+      for (const id of ids) {
+        const g = guards.get(id);
+        if (!g) continue;
+        if (Date.now() > g.until) {
+          guards.delete(id);
+          continue;
+        }
+        const extra = extraData && extraData[id];
+        if (!extra || !extra.noteEditorID) continue;
+        restore(id).catch((e) => Zotero.logError(e));
+      }
+    },
+  }, ["item"], "literatureReviewNoteWriter");
+  return {
+    write,
+    stop() {
+      Zotero.Notifier.unregisterObserver(observerID);
+      guards.clear();
+    },
+  };
+}
 
 async function startup({ id, version, rootURI }) {
   PLUGIN_ID = id;
@@ -43,11 +133,14 @@ async function startup({ id, version, rootURI }) {
     Services.scriptloader.loadSubScriptWithOptions(rootURI + file, { allowUnsafeURL: true });
   }
   Adapter = createPrismaAdapter(Zotero, PrismaCore);
+  noteWriter = createNoteWriter(Adapter);
 
   Zotero.PrismaPipeline = {
     version,
     openReview,
     newReview,
+    // Every review-note write, from any review window: see createNoteWriter.
+    writeReviewNote: (libraryID, noteID, html, collectionKey) => noteWriter.write(libraryID, noteID, html, collectionKey),
     // Mark the review list stale (kept, so the next load can tell whether the column must be redrawn)
     // and reload it now.
     invalidate(libraryID) {
@@ -91,6 +184,9 @@ function shutdown(data, reason) {
     columnKey = null;
   }
   delete Zotero.PrismaPipeline;
+  // writes already queued (a review window's last save) still finish: the writer keeps its adapter
+  if (noteWriter) noteWriter.stop();
+  noteWriter = null;
   reviewCache.clear();
   Adapter = null;
 

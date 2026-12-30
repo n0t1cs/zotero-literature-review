@@ -957,11 +957,21 @@ textarea.mono, pre.slog-query { font: 12.5px/1.5 var(--mono); }
 .slog-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .slog-head .crit-id { height: 24px; min-width: 38px; }
 .slog-src { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slog-name { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.slog-src.sub { font-weight: 500; color: var(--text-2); flex: none; }
+.slog-src.sub::before { content: "·"; margin-right: 10px; color: var(--text-3); }
 .slog-meta { color: var(--text-2); font-size: 12px; white-space: nowrap; }
 .slog-query {
   margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border);
   white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow: auto; color: var(--text);
 }
+.slog-body { display: flex; flex-direction: column; gap: 8px; }
+.slog-notes { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); border-left: 3px solid var(--accent); }
+.slog-notes-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+.slog-notes-label svg.icon { width: 12px; height: 12px; }
+.slog-notes p { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+textarea.slog-notes-in, .query-row textarea.slog-notes-in { font: inherit; min-height: 52px; }
+.query-row .grid2.fields { padding: 4px 0 6px; }
 .slog-files { display: flex; flex-wrap: wrap; gap: 6px; }
 .file-chip {
   display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 12px;

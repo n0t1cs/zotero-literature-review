@@ -337,8 +337,8 @@ async function renderCreate() {
   };
 
   // ---- sources found in the collection: confirmed (type, date, hits, search string) before the review starts
-  const rows = subs.map((x) => ({ name: x.name, n: x.n, catalog: x.catalog, firstAdded: x.firstAdded, type: Core.guessSourceType(x.name), date: "", reported: "", query: "" }));
-  const single = { name: "", n: found.loose, catalog: null, firstAdded: null, type: "database", date: "", reported: "", query: "" };
+  const rows = subs.map((x) => ({ name: x.name, n: x.n, catalog: x.catalog, firstAdded: x.firstAdded, type: Core.guessSourceType(x.name), date: "", reported: "", query: "", notes: "" }));
+  const single = { name: "", n: found.loose, catalog: null, firstAdded: null, type: "database", date: "", reported: "", query: "", notes: "" };
   const srcWrap = h("div");
   const sourceRow = (r, isSingle) => {
     const date = h("input", { type: "text", class: "input-date", value: r.date, placeholder: "YYYY-MM-DD" });
@@ -347,6 +347,8 @@ async function renderCreate() {
     rep.addEventListener("input", () => { r.reported = rep.value.trim(); check(); });
     const q = h("textarea", { class: "autosize mono", rows: "1", placeholder: "Exact search string as run" }, r.query);
     q.addEventListener("input", () => { r.query = q.value; autosize(q); check(); });
+    const nt = h("textarea", { class: "autosize slog-notes-in", rows: "1", placeholder: NOTES_PH }, r.notes);
+    nt.addEventListener("input", () => { r.notes = nt.value; autosize(nt); });
     const typeDD = dropdown({ value: r.type, cls: "sm", options: SOURCE_TYPE_OPTIONS, onChange: (v) => { r.type = v; } });
     let title;
     if (isSingle) {
@@ -368,7 +370,8 @@ async function renderCreate() {
       h("div", { class: "src-fields" },
         field("Searched on", date),
         field("Records reported", rep),
-        h("div", { class: "src-q" }, field("Search string", q))));
+        h("div", { class: "src-q" }, field("Search string", q))),
+      field("Notes", nt));
   };
   const paintSources = () => {
     clear(srcWrap);
@@ -437,6 +440,7 @@ async function renderCreate() {
       config.sources[key] = {
         type: r.type, date: r.date, query: r.query.trim(),
         reported: r.reported === "" ? null : Number(r.reported),
+        notes: Core.cleanNotes(r.notes),
       };
     }
     S.config = config;
@@ -1612,7 +1616,7 @@ function renderSources(main) {
   for (const name of Object.keys(c.sources)) if (!counts.has(name)) counts.set(name, 0);
   const tbody = h("tbody");
   for (const [name, n] of [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const cfg = c.sources[name] || (c.sources[name] = { type: Core.guessSourceType(name), reported: null, date: "", query: "" });
+    const cfg = c.sources[name] || (c.sources[name] = { type: Core.guessSourceType(name), reported: null, date: "", query: "", notes: "" });
     const logged = Core.sourceSearches(c, name);
     const typeDD = dropdown({
       value: cfg.type, cls: "sm", options: SOURCE_TYPE_OPTIONS, disabled: !S.editable,
@@ -1632,8 +1636,8 @@ function renderSources(main) {
     const qBtn = logged.length
       ? h("button", { type: "button", class: "btn sm ghost", title: "Search strings are kept in the search log", onclick: () => jumpTo("search-log") },
         icon("search"), plural(logged.length, "search", "searches"))
-      : h("button", { type: "button", class: "btn sm ghost", onclick: () => { if (open) S.openQuery.delete(name); else S.openQuery.add(name); renderTab(); } },
-        icon(cfg.query ? "edit" : "plus"), cfg.query ? "Search string" : "Add search string");
+      : h("button", { type: "button", class: "btn sm ghost", "aria-expanded": String(open), onclick: () => { if (open) S.openQuery.delete(name); else S.openQuery.add(name); renderTab(); } },
+        icon(cfg.query || cfg.notes ? "edit" : "plus"), cfg.query || cfg.notes ? "Search and notes" : "Add search and notes");
     const mismatch = cfg.reported != null && cfg.reported !== n;
     tbody.append(h("tr", null,
       h("td", null, h("div", { class: "source-name" }, name),
@@ -1644,9 +1648,12 @@ function renderSources(main) {
       h("td", null, date),
       h("td", null, qBtn)));
     if (open && !logged.length) {
-      const q = h("textarea", { rows: "3", placeholder: "Paste the exact search string as run, e.g. TITLE-ABS-KEY(…)", disabled: !S.editable }, cfg.query || "");
+      const q = h("textarea", { class: "autosize mono", rows: "3", placeholder: "Paste the exact search string as run, e.g. TITLE-ABS-KEY(…)", disabled: !S.editable }, cfg.query || "");
       q.addEventListener("change", () => { cfg.query = q.value; scheduleSave(); });
-      tbody.append(h("tr", { class: "query-row" }, h("td", { colspan: "6" }, q)));
+      const nt = notesInput(cfg.notes, (v) => { cfg.notes = v; scheduleSave(); });
+      nt.disabled = !S.editable;
+      tbody.append(h("tr", { class: "query-row" }, h("td", { colspan: "6" },
+        h("div", { class: "grid2 fields" }, field("Search string", q), field("Notes", nt, NOTES_HINT)))));
     }
   }
   col.append(card("Sources", "layers", [
@@ -1674,6 +1681,16 @@ const COMMON_DATABASES = ["Scopus", "Web of Science", "PubMed", "IEEE Xplore", "
 const NEW_SOURCE = "\u0000other";
 const NEW_SEARCH = "\u0000new";
 const today = () => new Date().toISOString().slice(0, 10);
+const NOTES_PH = "e.g. The website reported 940 results. We kept journal articles in English from 2015 on, which left 840, and exported those.";
+const NOTES_HINT = "Optional. Anything a reader needs to repeat the search: filters and limits applied in the database, records dropped before exporting, problems met.";
+
+/** A notes box: grows with its text; onChange gets the cleaned text when the box loses focus. */
+function notesInput(value, onChange) {
+  const ta = h("textarea", { class: "autosize slog-notes-in", rows: "2", placeholder: NOTES_PH }, value || "");
+  ta.addEventListener("input", () => autosize(ta));
+  ta.addEventListener("change", () => onChange(Core.cleanNotes(ta.value)));
+  return ta;
+}
 
 /** Why records cannot be imported here, or null. */
 function importBlocker() {
@@ -1686,7 +1703,7 @@ function importBlocker() {
 
 function importForm() {
   if (!S.imp) {
-    S.imp = { path: null, file: "", source: null, other: "", search: NEW_SEARCH, query: "", date: today(), hits: "" };
+    S.imp = { path: null, file: "", source: null, other: "", search: NEW_SEARCH, query: "", date: today(), hits: "", name: "", nameTouched: false, notes: "" };
   }
   return S.imp;
 }
@@ -1721,6 +1738,10 @@ function importCard() {
     fileName.textContent = f.file;
     fileName.title = path;
     fileName.classList.remove("faint");
+    if (!f.nameTouched) {
+      f.name = Core.searchNameFromFile(f.file);
+      if (!existing()) name.value = f.name;
+    }
     check();
   }, null, { icon: "file" });
 
@@ -1746,6 +1767,10 @@ function importCard() {
   date.addEventListener("input", () => { f.date = date.value.trim(); check(); });
   const hits = h("input", { type: "number", class: "input-num", min: "0", step: "1", value: f.hits, placeholder: "From the file" });
   hits.addEventListener("input", () => { f.hits = hits.value.trim(); check(); });
+  const name = h("input", { type: "text", value: f.name, placeholder: "The file’s name, once you choose one", maxlength: "200", "data-imp": "name" });
+  name.addEventListener("input", () => { f.name = name.value; f.nameTouched = name.value.trim() !== ""; });
+  const notes = h("textarea", { class: "autosize slog-notes-in", rows: "2", placeholder: NOTES_PH, "data-imp": "notes" }, f.notes);
+  notes.addEventListener("input", () => { f.notes = notes.value; autosize(notes); });
 
   const searchWrap = h("div");
   const paintSearch = () => {
@@ -1758,24 +1783,29 @@ function importCard() {
     append(searchWrap, field("Search", dropdown({
       value: f.search, cls: "full",
       options: [{ value: NEW_SEARCH, label: "A new search", sub: "Another search string or another date" },
-        ...ss.map((x) => ({ value: x.id, label: `${x.id} · ${x.date || "no date"}`, sub: `More records from this search (${plural(x.files.length, "file")} so far)` }))],
+        ...ss.map((x) => ({ value: x.id, label: `${x.id} · ${Core.searchName(x) || x.date || "no date"}`, sub: `${x.date || "No date"} · more records from this search (${plural(x.files.length, "file")} so far)` }))],
       onChange: (v) => { f.search = v; paintFields(); check(); },
     }), "Databases cap each export (Scopus 2,000 or 20,000 records, Web of Science 1,000): import every file of one search into the same entry."));
     paintFields();
   };
   const paintFields = () => {
     const ex = existing();
-    for (const el of [query, date, hits]) el.disabled = !!ex;
+    for (const el of [query, date, hits, name, notes]) el.disabled = !!ex;
     if (ex) {
       query.value = ex.query;
       date.value = ex.date;
       hits.value = ex.hitsAuto ? "" : String(ex.hits);
+      name.value = Core.searchName(ex);
+      notes.value = ex.notes;
     } else {
       query.value = f.query;
       date.value = f.date;
       hits.value = f.hits;
+      name.value = f.name;
+      notes.value = f.notes;
     }
     autosize(query);
+    autosize(notes);
   };
 
   const err = h("div", { class: "err small" });
@@ -1807,9 +1837,10 @@ function importCard() {
     const done = await importSearch({
       path: f.path, source: source(), searchId: ex ? ex.id : null,
       query: f.query, date: f.date, hits: f.hits === "" ? null : Number(f.hits),
+      name: f.name.trim() || Core.searchNameFromFile(f.file), notes: f.notes,
     });
     if (!done) return;
-    S.imp = { path: null, file: "", source: done.source, other: "", search: done.search.id, query: "", date: today(), hits: "" };
+    S.imp = { path: null, file: "", source: done.source, other: "", search: done.search.id, query: "", date: today(), hits: "", name: "", nameTouched: false, notes: "" };
   };
 
   paintSearch();
@@ -1822,14 +1853,16 @@ function importCard() {
       field("Exported file", h("div", { class: "row imp-pick" }, pick, fileName), "BibTeX (.bib), RIS (.ris) or any format Zotero imports."),
       h("div", null, field("Database", sourceDD), otherField)),
     searchWrap,
+    field("Search name", name, "How this search is listed in the search log. It starts as the file’s name; change it as you like."),
     field("Search string", query),
     h("div", { class: "grid2 fields" },
       field("Searched on", date, "The date the search was run."),
       field("Records reported by the database", hits, "Optional. Left empty, the number of records in the file is used.")),
+    field("Notes", notes, NOTES_HINT),
     h("div", { class: "row", style: "margin-top:6px" }, go, err),
   ], {
     sub: c.sourceMode === "subcollection" ? "Each database gets its own subcollection" : null,
-    foot: [h("span", { class: "hint" }, "Records go into a subcollection named after the database, inside the review collection, and the search is saved in the search log with the file’s name. Nothing is deduplicated on import: use the Deduplication step afterwards.")],
+    foot: [h("span", { class: "hint" }, "Records go into a subcollection named after the database, inside the review collection, and the search is saved in the search log with its name, search string and notes. Nothing is deduplicated on import: use the Deduplication step afterwards.")],
   });
 }
 
@@ -1848,7 +1881,7 @@ async function pickImportFile() {
  * searchId: add the file to that logged search; else a new search with query, date and hits.
  * Returns { source, search, items } or null when the reviewer cancelled.
  */
-async function importSearch({ path, source, searchId, query, date, hits }) {
+async function importSearch({ path, source, searchId, query, date, hits, name, notes }) {
   const c = S.config;
   const blocked = importBlocker();
   if (blocked) throw new Error(blocked);
@@ -1896,9 +1929,9 @@ async function importSearch({ path, source, searchId, query, date, hits }) {
     }));
     prog.update({ fraction: 0.9, step: "Updating the review", detail: `${plural(items.length, "record")} imported`, working: true });
     search = searchId ? Core.sourceSearches(c, source).find((x) => x.id === searchId) : null;
-    if (!search) search = Core.addSearch(c, { source, query, date, hits });
+    if (!search) search = Core.addSearch(c, { source, query, date, hits, name: name == null ? Core.searchNameFromFile(file) : name, notes });
     Core.addSearchFile(search, file, items.length);
-    if (!c.sources[source]) c.sources[source] = { type: Core.guessSourceType(source), reported: null, date: "", query: "" };
+    if (!c.sources[source]) c.sources[source] = { type: Core.guessSourceType(source), reported: null, date: "", query: "", notes: "" };
     Core.syncSearchDocs(c);
     await saveNow();
     if (Zotero.PrismaPipeline) Zotero.PrismaPipeline.invalidate(S.libraryID);
@@ -1908,8 +1941,8 @@ async function importSearch({ path, source, searchId, query, date, hits }) {
     prog.close();
   }
   const msg = items.length
-    ? `Imported ${plural(items.length, "record")} from ${source} (${search.id}, ${format}).`
-    : `The file had no records to import. ${search.id} is logged for ${source} with 0 records.`;
+    ? `Imported ${plural(items.length, "record")} from ${source} into ${search.id} “${Core.searchName(search) || source}” (${format}).`
+    : `The file had no records to import. ${search.id} “${Core.searchName(search) || source}” is logged for ${source} with 0 records.`;
   toast(msg);
   setStatus(msg);
   return { source, search, items };
@@ -1923,14 +1956,16 @@ function searchLogCard() {
     const files = x.files.length
       ? x.files.map((f) => h("span", { class: "file-chip", title: f.at ? `Imported ${fmtDate(f.at)}` : null }, icon("file"), f.name, h("b", null, String(f.imported))))
       : [h("span", { class: "faint" }, "no file")];
+    const nm = Core.searchName(x);
     const head = h("div", { class: "slog-head" },
       h("span", { class: "crit-id" }, x.id),
-      h("span", { class: "slog-src" }, x.source),
+      nm ? h("span", { class: "slog-name", title: nm }, nm) : null,
+      h("span", { class: nm ? "slog-src sub" : "slog-src" }, x.source),
       h("span", { class: "slog-meta" }, x.date ? fmtDate(x.date) : h("span", { class: "warn" }, "no date")),
       h("span", { class: "slog-meta", title: x.hitsAuto ? "Counted from the imported files" : "Reported by the database" },
         `${x.hits == null ? "?" : x.hits} records${x.hitsAuto ? " (from files)" : ""}`),
       h("span", { class: "grow" }),
-      S.editable ? iconBtn(editing ? "check" : "edit", editing ? "Done" : "Correct this entry", () => {
+      S.editable ? iconBtn(editing ? "check" : "edit", editing ? "Done" : "Edit name, notes and search details", () => {
         if (editing) S.openSearch.delete(x.id); else S.openSearch.add(x.id);
         renderTab();
       }, { sm: true }) : null,
@@ -1961,11 +1996,18 @@ function searchLogCard() {
         }
         searchEdited();
       });
+      const nmIn = h("input", { type: "text", value: nm, maxlength: "200", placeholder: x.files.length ? Core.searchNameFromFile(x.files[0].name) : "e.g. Scopus, main search" });
+      nmIn.addEventListener("change", () => { x.name = nmIn.value.replace(/\s+/g, " ").trim(); searchEdited(); });
+      const nt = notesInput(x.notes, (v) => { x.notes = v; searchEdited(); });
       body = h("div", { class: "slog-edit" },
+        field("Search name", nmIn, x.files.length ? "Empty: the first file’s name." : null),
         field("Search string", q),
-        h("div", { class: "grid2 fields" }, field("Searched on", d), field("Records reported by the database", n, "Empty: the number of records in the files.")));
+        h("div", { class: "grid2 fields" }, field("Searched on", d), field("Records reported by the database", n, "Empty: the number of records in the files.")),
+        field("Notes", nt, NOTES_HINT));
     } else {
-      body = h("pre", { class: "slog-query" }, x.query || h("span", { class: "warn" }, "No search string recorded"));
+      body = h("div", { class: "slog-body" },
+        h("pre", { class: "slog-query" }, x.query || h("span", { class: "warn" }, "No search string recorded")),
+        x.notes ? h("div", { class: "slog-notes" }, h("span", { class: "slog-notes-label" }, icon("note"), "Notes"), h("p", null, x.notes)) : null);
     }
     return h("li", { class: "slog-item" }, head, body, h("div", { class: "slog-files" }, files));
   });
@@ -2002,10 +2044,12 @@ async function exportSearchLog() {
   const c = S.config;
   const L = [`# ${c.name}: search log`, ""];
   for (const x of c.searches) {
-    L.push(`## ${x.id} · ${x.source}`, "", `- Searched on: ${x.date || "not recorded"}`,
+    const nm = Core.searchName(x);
+    L.push(`## ${x.id} · ${nm ? `${nm} · ` : ""}${x.source}`, "", `- Searched on: ${x.date || "not recorded"}`,
       `- Records reported: ${x.hits == null ? "not recorded" : x.hits}${x.hitsAuto ? " (counted from the imported files)" : ""}`,
       ...x.files.map((f) => `- File: ${f.name} (${f.imported} records imported${f.at ? ` ${f.at.slice(0, 10)}` : ""})`),
       "", "```", x.query || "(no search string recorded)", "```", "");
+    if (x.notes) L.push("Notes:", "", x.notes, "");
   }
   await saveFile(`${c.code}-search-log.md`, "Markdown", "*.md", L.join("\n"));
 }
